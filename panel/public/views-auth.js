@@ -141,11 +141,27 @@ function shell() {
       ],
     },
   ];
-  const navHtml = nav.map((g) => `<div class="nav-group"><div class="nav-label">${esc(g.label)}</div>${g.items.map((it) => `<a class="nav-item ${active === it.key ? 'active' : ''}" href="${it.hash}">${icon(it.ic, 18)}<span>${esc(it.label)}</span>${it.badge > 0 ? `<span class="badge ${it.bcls || ''} num">${it.badge}</span>` : ''}</a>`).join('')}</div>`).join('');
+  const groups = S.ui.groups || {};
+  const navHtml = nav.map((g) => {
+    const col = !!groups[g.label];
+    const hasActive = g.items.some((it) => it.key === active);
+    const open = !col || hasActive;
+    return `<div class="nav-group ${open ? '' : 'collapsed'}"><button type="button" class="nav-label nav-toggle" data-act="toggleGroup" data-arg="${esc(g.label)}" aria-expanded="${open ? 'true' : 'false'}"><span>${esc(g.label)}</span>${icon('chev', 14, 'nav-chev' + (open ? ' down' : ''))}</button><div class="nav-items">${g.items.map((it) => `<a class="nav-item ${active === it.key ? 'active' : ''}" href="${it.hash}">${icon(it.ic, 18)}<span>${esc(it.label)}</span>${it.badge > 0 ? `<span class="badge ${it.bcls || ''} num">${it.badge}</span>` : ''}</a>`).join('')}</div></div>`;
+  }).join('');
   const admin = S.admin || { name: 'Admin', email: '' };
   const initial = (admin.name || 'A').trim().charAt(0).toUpperCase();
   const demo = D().meta && D().meta.demo;
   const themeIcon = S.theme === 'dark' ? 'sun' : 'moon';
+  const notifs = [];
+  D().trust.reports.filter((x) => x.status === 'open' || x.status === 'under_review').slice(0, 5).forEach((x) => notifs.push({ ic: 'alert', cls: 'warn', text: L('بلاغ مفتوح', 'Open report') + ' · ' + reportType(x.type) + (x.orderId ? ' · #' + x.orderId : ''), hash: '#/trust/reports' }));
+  D().trust.cases.filter((x) => x.status !== 'decided').slice(0, 5).forEach((x) => notifs.push({ ic: 'scale', cls: 'err', text: L('نزاع قيد المراجعة', 'Dispute pending') + (x.orderId ? ' · #' + x.orderId : ''), hash: '#/trust/cases' + (x.id ? '/' + x.id : '') }));
+  const pendImg = D().reviews.images.filter((x) => x.st === 'pending').length;
+  const pendRx = D().reviews.prescriptions.filter((x) => x.st === 'pending').length;
+  if (pendImg) notifs.push({ ic: 'image', cls: 'warn', text: L(pendImg + ' صورة بانتظار المراجعة', pendImg + ' image(s) pending review'), hash: '#/reviews' });
+  if (pendRx) notifs.push({ ic: 'pill', cls: 'warn', text: L(pendRx + ' وصفة بانتظار المراجعة', pendRx + ' prescription(s) pending review'), hash: '#/reviews' });
+  if (stats.late) notifs.push({ ic: 'clock', cls: 'warn', text: L(stats.late + ' طلب متأخر', stats.late + ' late item(s)'), hash: '#/orders' });
+  if (stats.geoFlags) notifs.push({ ic: 'pin', cls: 'warn', text: L(stats.geoFlags + ' إشارة موقع', stats.geoFlags + ' location flag(s)'), hash: '#/trust/flags' });
+  const notifCount = notifs.length;
   return `<div class="app">
     <aside class="sidebar" aria-label="${esc(L('القائمة الرئيسية', 'Main navigation'))}">
       <div class="brand">${logoSvg(38)}<div class="brand-name"><b>HEETLAK</b><span>CONTROL</span></div><span class="brand-domain">haoma.ly</span></div>
@@ -161,10 +177,22 @@ function shell() {
         <button class="icon-btn only-mobile" data-act="menuOpen" aria-label="${esc(L('القائمة', 'Menu'))}">${icon('menu', 21)}</button>
         <div class="tb-title"><h1>${esc(meta[0])}</h1><p>${esc(meta[1])}</p></div>
         <div class="tb-actions">
-          ${demo ? `<span class="pill warn">${L('بيانات تجريبية', 'Demo data')}</span>` : ''}
+          ${demo ? `<span class="pill warn only-desktop">${L('بيانات تجريبية', 'Demo data')}</span>` : ''}
+          <div class="gs" id="gsWrap">
+            <div class="gs-input">${icon('search', 16)}<input id="gsInput" type="search" placeholder="${esc(L('بحث شامل…', 'Global search…'))}" value="${esc(S.ui.searchQ || '')}" data-gs-input autocomplete="off" aria-label="${esc(L('بحث شامل', 'Global search'))}"></div>
+            <div class="gs-results" id="gsResults" ${S.ui.searchOpen && (S.ui.searchQ || '').trim().length >= 2 ? '' : 'hidden'}>${(S.ui.searchQ || '').trim().length >= 2 ? gsResultsHtml(S.ui.searchQ) : ''}</div>
+          </div>
+          <div class="menu-wrap">
+            <button class="icon-btn" data-act="toggleNotif" aria-label="${esc(L('الإشعارات', 'Notifications'))}" title="${esc(L('الإشعارات', 'Notifications'))}">${icon('bell', 18)}${notifCount > 0 ? `<span class="dot-badge num">${notifCount}</span>` : ''}</button>
+            ${S.ui.notifOpen ? `<div class="menu-panel notif-panel"><div class="menu-head">${L('مركز الإشعارات', 'Notifications')} <span class="muted num">${notifCount}</span></div>${notifs.length ? notifs.map((n) => `<a class="menu-item" href="${n.hash}"><span class="mi-ic ${n.cls}">${icon(n.ic, 15)}</span><span>${esc(n.text)}</span></a>`).join('') : `<div class="menu-empty">${L('لا إشعارات تشغيلية', 'No operational alerts')}</div>`}</div>` : ''}
+          </div>
           <button class="icon-btn" data-act="refresh" aria-label="${esc(L('تحديث', 'Refresh'))}" title="${esc(L('تحديث البيانات', 'Refresh data'))}">${icon('refresh', 18)}</button>
-          <button class="btn sm" data-act="lang" aria-label="${esc(L('تغيير اللغة', 'Change language'))}">${S.lang === 'ar' ? 'EN' : 'عربي'}</button>
-          <button class="icon-btn" data-act="theme" aria-label="${esc(L('الوضع الداكن', 'Dark mode'))}" title="${esc(L('تبديل المظهر', 'Toggle theme'))}">${icon(themeIcon, 18)}</button>
+          <button class="btn sm only-desktop" data-act="lang" aria-label="${esc(L('تغيير اللغة', 'Change language'))}">${S.lang === 'ar' ? 'EN' : 'عربي'}</button>
+          <button class="icon-btn only-desktop" data-act="theme" aria-label="${esc(L('الوضع الداكن', 'Dark mode'))}" title="${esc(L('تبديل المظهر', 'Toggle theme'))}">${icon(themeIcon, 18)}</button>
+          <div class="menu-wrap">
+            <button class="profile-btn" data-act="toggleProfile" aria-label="${esc(L('الملف الشخصي', 'Profile'))}"><span class="avatar">${esc(initial)}</span><span class="profile-name only-desktop">${esc(admin.name || '')}</span>${icon('chev', 14, 'flip-ltr')}</button>
+            ${S.ui.profileOpen ? `<div class="menu-panel profile-panel"><div class="menu-head"><b>${esc(admin.name || '')}</b><span class="muted" dir="ltr">${esc(admin.email || '')}</span></div><a class="menu-item" href="#/settings">${icon('gear', 15)} ${esc(L('الإعدادات', 'Settings'))}</a><button class="menu-item" data-act="lang">${icon('info', 15)} ${S.lang === 'ar' ? 'English' : 'العربية'}</button><button class="menu-item" data-act="theme">${icon(themeIcon, 15)} ${L('تبديل المظهر', 'Toggle theme')}</button><button class="menu-item danger" data-act="logout">${icon('logout', 15)} ${esc(L('تسجيل الخروج', 'Sign out'))}</button></div>` : ''}
+          </div>
           <button class="icon-btn only-mobile" data-act="logout" aria-label="${esc(L('تسجيل الخروج', 'Sign out'))}">${icon('logout', 18)}</button>
         </div>
       </header>

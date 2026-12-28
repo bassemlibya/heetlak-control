@@ -81,6 +81,20 @@ async function ensureIdentitySchema(env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS identity_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, active_role TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS otp_codes (id TEXT PRIMARY KEY, phone TEXT NOT NULL, code TEXT NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS identity_audit (id TEXT PRIMARY KEY, actor_type TEXT, actor_id TEXT, action TEXT NOT NULL, target_type TEXT, target_id TEXT, old_value TEXT, new_value TEXT, scope TEXT, ts INTEGER NOT NULL, prev_hash TEXT, hash TEXT)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS identity_throttle (key TEXT PRIMARY KEY, fails INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`),
+    // Performance indexes for common identity queries (idempotent).
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_user_roles_user ON user_roles(user_id)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_user_roles_role ON user_roles(role_code, status)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_identity_sessions_user ON identity_sessions(user_id)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_identity_audit_ts ON identity_audit(ts)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_role_assignments_user ON role_assignments(user_id, ts)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_business_members_user ON business_members(user_id)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_business_members_biz ON business_members(business_id)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_stores_business ON stores(business_id)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_businesses_owner ON businesses(owner_user_id)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_invitations_target ON invitations(target, status)`),
   ]);
   // seed roles
   for (const r of ROLES) {
@@ -604,8 +618,37 @@ async function myBusinesses(env, userId) {
   return owned.concat(extra);
 }
 
+async function throttleCheck(env, key) {
+  try {
+    const row = await env.DB.prepare('SELECT fails, locked_until FROM identity_throttle WHERE key = ?').bind(key).first();
+    if (!row) return { ok: true };
+    const t = now();
+    if (row.locked_until && row.locked_until > t) return { error: 'locked', retry: Math.ceil((row.locked_until - t) / 1000) };
+    return { ok: true, fails: row.fails || 0 };
+  } catch (e) { return { ok: true }; }
+}
+async function throttleFail(env, key, maxFails, windowMs) {
+  const t = now();
+  try {
+    const row = await env.DB.prepare('SELECT fails, locked_until, updated_at FROM identity_throttle WHERE key = ?').bind(key).first();
+    let fails = 1;
+    if (row) {
+      const expired = row.updated_at && (t - row.updated_at > windowMs);
+      const activeLock = row.locked_until && row.locked_until > t;
+      fails = (expired && !activeLock) ? 1 : (row.fails || 0) + 1;
+    }
+    const lockedUntil = fails >= maxFails ? t + windowMs : 0;
+    if (row) await env.DB.prepare('UPDATE identity_throttle SET fails = ?, locked_until = ?, updated_at = ? WHERE key = ?').bind(fails, lockedUntil, t, key).run();
+    else await env.DB.prepare('INSERT INTO identity_throttle (key, fails, locked_until, updated_at) VALUES (?,?,?,?)').bind(key, fails, lockedUntil, t).run();
+    return { fails, locked: lockedUntil > t, retry: lockedUntil > t ? Math.ceil(windowMs / 1000) : 0 };
+  } catch (e) { return { fails: 1, locked: false, retry: 0 }; }
+}
+async function throttleClear(env, key) {
+  try { await env.DB.prepare('DELETE FROM identity_throttle WHERE key = ?').bind(key).run(); } catch (e) {}
+}
+
 export {
-  ROLES, PERMISSIONS, ROLE_PERMS,
+  ROLES, PERMISSIONS, ROLE_PERMS, throttleCheck, throttleFail, throttleClear,
   ensureIdentitySchema, getIdentitySession, createSession, makeSessionCookie, getCookie,
   register, login, sendOtp, verifyOtp, me, switchRole, listUsers, getUser, setUserRole,
   revokeSessions, activeRoles, userPermissions, hasPermission, identityAudit, haomaId,

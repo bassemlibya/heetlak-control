@@ -119,8 +119,23 @@ function originOk(request) {
     if (xf) hosts.add(xf.split(',')[0].trim().toLowerCase());
     if (!hosts.has(oh)) return false;
   }
-  return true;
+    return true;
 }
+function corsOrigin(request) {
+  // Allow-list origins for cross-origin identity API calls.
+  const o = request.headers.get('origin') || '';
+  if (!o) return '';
+  try {
+    const h = new URL(o).hostname.toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1') return o;
+    if (h === 'haoma.ly' || h.endsWith('.haoma.ly')) return o;
+    if (h.endsWith('.freebuff.site')) return o;
+  } catch (e) {}
+  return '';
+}
+
+
+
 
 /* ---------- schema ---------- */
 let schemaReady = false;
@@ -790,7 +805,7 @@ async function handleApi(request, env) {
 
   // CORS preflight for identity endpoints (cross-origin web app)
   if (method === 'OPTIONS' && path.startsWith('/api/auth/')) {
-    const origin = request.headers.get('origin') || '*';
+    const origin = corsOrigin(request);
     return new Response(null, { status: 204, headers: {
       'access-control-allow-origin': origin,
       'access-control-allow-credentials': 'true',
@@ -923,7 +938,7 @@ async function handleApi(request, env) {
     if (r && r.error) return json({ error: r.error, detail: r.detail }, 400);
     // create session
     const token = await ID.createSession(env, request, r.userId, 'CUSTOMER');
-    return json({ ok: true, userId: r.userId, haomaId: r.haomaId }, 200, { 'set-cookie': ID.makeSessionCookie(request, token, 30*24*60*60, 'hi_sid', 'None'), 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json({ ok: true, userId: r.userId, haomaId: r.haomaId }, 200, { 'set-cookie': ID.makeSessionCookie(request, token, 30*24*60*60, 'hi_sid', 'None'), 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: customer login
   if (method === 'POST' && path === '/api/auth/login') {
@@ -932,12 +947,19 @@ async function handleApi(request, env) {
     const p = parsed.body || {};
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
     const password = typeof p.password === 'string' ? p.password : '';
+    const tkey = 'login:' + phone;
+    const tc = await ID.throttleCheck(env, tkey);
+    if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     const r = await ID.login(env, phone, password);
-    if (r && r.error) return json({ error: r.error }, 401);
+    if (r && r.error) {
+      const tf = await ID.throttleFail(env, tkey, 5, 10 * 60 * 1000);
+      return json({ error: tf.locked ? 'locked' : r.error, retry: tf.retry || undefined }, tf.locked ? 429 : 401, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    }
+    await ID.throttleClear(env, tkey);
     const roles = await ID.activeRoles(env, r.user.id);
     const activeRole = roles.includes('SYSTEM_OWNER') ? 'SYSTEM_OWNER' : roles.find((x) => x !== 'CUSTOMER') || 'CUSTOMER';
     const token = await ID.createSession(env, request, r.user.id, activeRole);
-    return json({ ok: true, user: { id: r.user.id, haomaId: r.user.haoma_id, phone: r.user.phone, name: r.user.name } }, 200, { 'set-cookie': ID.makeSessionCookie(request, token, 30*24*60*60, 'hi_sid', 'None'), 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json({ ok: true, user: { id: r.user.id, haomaId: r.user.haoma_id, phone: r.user.phone, name: r.user.name } }, 200, { 'set-cookie': ID.makeSessionCookie(request, token, 30*24*60*60, 'hi_sid', 'None'), 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: send OTP
   if (method === 'POST' && path === '/api/auth/send-otp') {
@@ -947,7 +969,7 @@ async function handleApi(request, env) {
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
     if (!phone) return json({ error: 'bad_phone' }, 400);
     const r = await ID.sendOtp(env, phone);
-    return json(r, 200, { 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: verify OTP
   if (method === 'POST' && path === '/api/auth/verify-phone') {
@@ -957,15 +979,15 @@ async function handleApi(request, env) {
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
     const code = typeof p.code === 'string' ? p.code.trim() : '';
     const r = await ID.verifyOtp(env, phone, code);
-    if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
-    return json(r, 200, { 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Customer session: me
   if (method === 'GET' && path === '/api/auth/me') {
     const session = await ID.getIdentitySession(request, env);
     if (!session) return json({ error: 'unauthorized' }, 401);
     const r = await ID.me(env, session);
-    return json(r, 200, { 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Customer session: switch role
   if (method === 'POST' && path === '/api/auth/switch-role') {
@@ -976,8 +998,8 @@ async function handleApi(request, env) {
     const p = parsed.body || {};
     const role = typeof p.role === 'string' ? p.role.trim().toUpperCase() : '';
     const r = await ID.switchRole(env, session, role);
-    if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
-    return json(r, 200, { 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Customer session: logout
   if (method === 'POST' && path === '/api/auth/logout') {
@@ -985,7 +1007,7 @@ async function handleApi(request, env) {
     if (session) {
       await env.DB.prepare('UPDATE identity_sessions SET revoked_at = ? WHERE token_hash = ?').bind(Date.now(), session.tokenHash).run();
     }
-    return json({ ok: true }, 200, { 'set-cookie': ID.makeSessionCookie(request, '', 0, 'hi_sid', 'None'), 'access-control-allow-origin': request.headers.get('origin') || '*', 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json({ ok: true }, 200, { 'set-cookie': ID.makeSessionCookie(request, '', 0, 'hi_sid', 'None'), 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
 
   // Admin-gated: list users

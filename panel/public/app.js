@@ -70,6 +70,10 @@ const ACT = {
   ordersFilter(el) { S.ui.ordersFilter = el.dataset.arg; render(); },
   reportFilter(el) { S.ui.reportFilter = el.dataset.arg; render(); },
   auditMore() { S.ui.auditLimit += 60; render(); },
+  toggleGroup(el) { const k = el.dataset.arg; S.ui.groups = S.ui.groups || {}; S.ui.groups[k] = S.ui.groups[k] ? 0 : 1; render(); },
+  toggleNotif() { S.ui.notifOpen = !S.ui.notifOpen; S.ui.profileOpen = false; S.ui.searchOpen = false; render(); },
+  toggleProfile() { S.ui.profileOpen = !S.ui.profileOpen; S.ui.notifOpen = false; S.ui.searchOpen = false; render(); },
+  gsGo(el) { const h = el.dataset.hash || '#/dashboard'; S.ui.searchQ = ''; S.ui.searchOpen = false; const inp = document.getElementById('gsInput'); if (inp) inp.value = ''; const box = document.getElementById('gsResults'); if (box) { box.hidden = true; box.innerHTML = ''; } location.hash = h; },
   d1Page(el) {
     const dir = el.dataset.dir === 'prev' ? -1 : 1;
     const next = (S.ui.d1Offset || 0) + dir * (S.ui.d1Limit || 20);
@@ -280,6 +284,17 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
   fn(el);
 });
+// Close header menus when clicking outside them.
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest('#gsWrap') || t.closest('.menu-wrap')) return;
+  if (!(S.ui.notifOpen || S.ui.profileOpen || S.ui.searchOpen)) return;
+  const wasOpen = S.ui.notifOpen || S.ui.profileOpen;
+  S.ui.notifOpen = false; S.ui.profileOpen = false; S.ui.searchOpen = false;
+  if (wasOpen) render();
+  else { const box = document.getElementById('gsResults'); if (box) box.hidden = true; }
+});
 document.addEventListener('submit', (e) => {
   const f = e.target.closest('form[data-form]');
   if (!f) return;
@@ -291,6 +306,12 @@ document.addEventListener('input', (e) => {
   if (!t || !t.dataset) return;
   if (t.dataset.formField) S.form[t.dataset.formField] = t.type === 'checkbox' ? t.checked : t.value;
   if (t.dataset.camp) S.campForm[t.dataset.camp] = t.value;
+  if (t.dataset.gsInput !== undefined) {
+    S.ui.searchQ = t.value; S.ui.searchOpen = true;
+    const box = document.getElementById('gsResults');
+    if (box) { const q = String(t.value || '').trim(); if (q.length >= 2) { box.hidden = false; box.innerHTML = gsResultsHtml(q); } else { box.hidden = true; box.innerHTML = ''; } }
+    return;
+  }
   if (t.dataset.tableSearch !== undefined) filterRows(t);
   if (t.dataset.commSearch !== undefined) { S.ui.commSearch = t.value; render(); }
   if (t.dataset.d1Search !== undefined) { S.ui.d1Search = t.value; S.ui.d1Offset = 0; clearTimeout(window.__d1t); window.__d1t = setTimeout(() => { loadD1Users(true); }, 350); }
@@ -318,6 +339,7 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('hashchange', () => {
   S.route = parseRoute();
+  S.ui.notifOpen = false; S.ui.profileOpen = false; S.ui.searchOpen = false;
   const a = document.querySelector('.app');
   if (a) a.classList.remove('nav-open');
   window.scrollTo(0, 0);

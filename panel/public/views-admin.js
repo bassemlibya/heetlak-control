@@ -280,7 +280,7 @@ function pageCampaigns() {
   const cityOpts = Object.entries(cities).map(([k, v]) => `<option value="${esc(k)}" ${f.city_id === k ? 'selected' : ''}>${esc(v.ar || k)}</option>`).join('');
   return `<div class="page-head"><div class="grow"><h2>${L('الحملات', 'Campaigns')}</h2><p>${L('إدارة صورة خلفية Header الشاشة الرئيسية حسب المناسبات والجدولة.', 'Manage the home-screen header background image by occasion and schedule.')}</p></div></div>
   <div class="grid g2">${rows || `<div class="card"><div class="empty">${L('لا حملات بعد.', 'No campaigns yet.')}</div></div>`}</div>
-  <form class="card" style="display:flex;flex-direction:column;gap:12px;margin-top:12px" onsubmit="return false">
+  <form class="card" data-form="noop" style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
     <div class="card-head" style="margin-bottom:0"><h3>${L('حملة جديدة', 'New campaign')}</h3></div>
     <label class="field"><span>${L('العنوان', 'Title')}</span><input class="input" data-camp="title" value="${esc(f.title)}" placeholder="${esc(L('مثال: رمضان كريم', 'e.g. Ramadan Kareem'))}"></label>
     <label class="field"><span>${L('الصورة (JPG/PNG/WebP)', 'Image (JPG/PNG/WebP)')}</span><input type="file" accept="image/jpeg,image/png,image/webp" data-camp-file></label>

@@ -28,6 +28,7 @@ const S = {
     commTab: 'inbox', commFilter: 'all', commSearch: '', notifFilter: 'all', commStaff: [],
     d1Users: null, d1Total: 0, d1Search: '', d1Role: '', d1Status: '', d1Sort: 'created_at', d1Order: 'desc',
     d1Offset: 0, d1Limit: 20, d1Detail: null,
+    groups: {}, searchOpen: false, searchQ: '', notifOpen: false, profileOpen: false,
   },
   campaigns: null,
   campForm: { title: '', image: '', status: 'draft', priority: 0, start_at: '', end_at: '', city_id: 'all', focus_position: 'center' },
@@ -62,6 +63,9 @@ const ICONS = {
   bag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18M16 10a4 4 0 0 1-8 0"/>',
   home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>',
   user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
@@ -426,3 +430,48 @@ async function doAction(action, payload, okMsg) {
     if (S.boot === 'app') render();
   }
 }
+
+/* ---------- global search ---------- */
+function searchAll(q) {
+  const st = D();
+  const out = [];
+  if (!st || !q) return out;
+  const term = q.trim().toLowerCase();
+  if (term.length < 2) return out;
+  const has = (v) => String(v == null ? '' : v).toLowerCase().includes(term);
+  // orders
+  for (const o of st.orders) {
+    if (has(o.id) || has(o.customer) || (o.subs || []).some((s) => has(bizName(biz(s.bizId))))) {
+      out.push({ ic: 'receipt', label: L('طلب', 'Order') + ' #' + o.id, sub: o.customer || '', hash: '#/orders/' + o.id });
+      if (out.length >= 6) break;
+    }
+  }
+  // accounts
+  for (const a of st.accounts) {
+    if (has(a.name) || has(a.nm) || has(a.phone)) {
+      out.push({ ic: 'users', label: accName(a), sub: a.phone || (a.roles || []).map((r) => (ROLES[r] ? L(ROLES[r][0], ROLES[r][1]) : r)).join(' · '), hash: '#/users' });
+    }
+    if (out.length >= 12) break;
+  }
+  // businesses
+  for (const b of st.businesses) {
+    if (has(b.ar) || has(b.en) || has(cityName(b.city))) {
+      out.push({ ic: 'store', label: bizName(b), sub: L(BIZ_TYPES[b.ty] ? BIZ_TYPES[b.ty][0] : '', BIZ_TYPES[b.ty] ? BIZ_TYPES[b.ty][1] : '') + ' · ' + cityName(b.city), hash: '#/businesses' });
+    }
+    if (out.length >= 18) break;
+  }
+  // cached identity users
+  for (const u of (S.ui.d1Users || [])) {
+    if (has(u.name) || has(u.phone) || has(u.haoma_id)) {
+      out.push({ ic: 'user', label: u.name || '—', sub: (u.haoma_id || '') + (u.phone ? ' · ' + u.phone : ''), hash: '#/users' });
+    }
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+function gsResultsHtml(q) {
+  const res = searchAll(q);
+  if (!res.length) return `<div class="gs-empty">${L('لا نتائج', 'No results')}</div>`;
+  return res.map((x) => `<button type="button" class="gs-item" data-act="gsGo" data-hash="${esc(x.hash)}">${icon(x.ic, 16)}<span class="gs-lbl"><b>${esc(x.label)}</b><small>${esc(x.sub || '')}</small></span></button>`).join('');
+}
+
