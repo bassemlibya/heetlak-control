@@ -1,0 +1,181 @@
+'use strict';
+/* HEETLAK CONTROL — auth views, app shell, routing labels */
+
+function authView() {
+  const setup = S.boot === 'setup';
+  const f = S.form;
+  const feats = [
+    ['receipt', L('الطلبات والمدفوعات', 'Orders and payments')],
+    ['shield', L('HEETLAK TRUST: البلاغات والنزاعات والتقييمات والموقع', 'HEETLAK TRUST: reports, disputes, ratings and location')],
+    ['image', L('مراجعة الأيقونات والأغلفة والوصفات', 'Review icons, covers and prescriptions')],
+    ['link', L('سجل تدقيق مركزي موقّع بسلسلة تحقق', 'Central audit log sealed with a hash chain')],
+  ];
+  const langBtn = `<button type="button" data-act="lang">${S.lang === 'ar' ? 'English' : 'العربية'}</button>`;
+  const errBox = S.err ? `<div class="form-err" role="alert">${esc(S.err)}</div>` : '';
+  let formHtml = '';
+  if (setup) {
+    formHtml = `<form class="auth-form" data-form="setup" novalidate>
+      <label class="field"><span>${L('الاسم', 'Your name')}</span><input class="input" name="name" data-form-field="name" value="${esc(f.name || '')}" placeholder="${L('اسم المالك', 'Owner name')}" autocomplete="name"></label>
+      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="username"></label>
+      <label class="field"><span>${L('كلمة المرور', 'Password')}</span><input class="input" type="password" name="password" data-form-field="password" placeholder="${L('8 أحرف على الأقل', 'At least 8 characters')}" autocomplete="new-password"></label>
+      <label class="field"><span>${L('تأكيد كلمة المرور', 'Confirm password')}</span><input class="input" type="password" name="password2" data-form-field="password2" placeholder="••••••••" autocomplete="new-password"></label>
+      <label class="switch" style="margin-top:-2px"><input type="checkbox" data-form-field="demo" ${f.demo !== false ? 'checked' : ''}> ${L('تحميل بيانات تجريبية للاستعراض', 'Load demo data for evaluation')}</label>
+      ${errBox}
+      <button class="btn primary lg" type="submit" ${S.busy ? 'disabled' : ''}>${icon('shield', 18)} ${L('إنشاء حساب المالك وبدء الاستخدام', 'Create owner account and start')}</button>
+    </form>
+    <p class="auth-note">${icon('lock', 14)} ${L('هذا هو الحساب الوحيد الذي يمكنه الدخول. احفظ كلمة المرور في مكان آمن.', 'This is the only account that can sign in. Keep the password safe.')}</p>`;
+  } else {
+    formHtml = `<form class="auth-form" data-form="login" novalidate>
+      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="username"></label>
+      <label class="field"><span>${L('كلمة المرور', 'Password')}</span><input class="input" type="password" name="password" data-form-field="password" placeholder="••••••••" autocomplete="current-password"></label>
+      ${errBox}
+      <button class="btn primary lg" type="submit" ${S.busy ? 'disabled' : ''}>${icon('lock', 18)} ${L('تسجيل الدخول', 'Sign in')}</button>
+    </form>
+    <p class="auth-note">${icon('shield', 14)} ${L('جلسة آمنة عبر HTTPS — الدخول للمالك فقط.', 'Secure HTTPS session — owner access only.')}</p>`;
+  }
+  return `<div class="auth">
+    <section class="auth-brand">
+      <div class="brand-row">${logoSvg(46)}<div><b>HEETLAK</b><span>CONTROL</span></div></div>
+      <div class="auth-hero">
+        <h2>${L('لوحة التحكم الموحدة لهيتلك', 'The unified Heetlak control panel')}</h2>
+        <p>${L('إدارة الطلبات والمدفوعات وثقة التسليم من مكان واحد، على نطاقكم haoma.ly.', 'Manage orders, payments and delivery trust in one place, on your haoma.ly domain.')}</p>
+        <ul class="auth-feats">${feats.map((x) => `<li><span class="fic">${icon(x[0], 18)}</span><span>${esc(x[1])}</span></li>`).join('')}</ul>
+      </div>
+      <div class="auth-foot"><span class="dot"></span><span dir="ltr">admin.haoma.ly</span><span>·</span><span>HEETLAK CONTROL</span></div>
+    </section>
+    <section class="auth-panel">
+      <div class="auth-lang">${langBtn}</div>
+      <div class="auth-card">
+        <div class="auth-logo-mobile">${logoSvg(40)}<div><b>HEETLAK</b><span>CONTROL</span></div></div>
+        <h1>${setup ? L('تهيئة لوحة التحكم', 'Set up the control panel') : L('أهلاً بعودتك', 'Welcome back')}</h1>
+        <p class="lead">${setup ? L('أنشئ حساب المالك الأول للوحة التحكم.', 'Create the first owner account for the control panel.') : L('سجّل الدخول لإدارة طلبات هيتلك والثقة والتسليم.', 'Sign in to manage Heetlak orders, trust and delivery.')}</p>
+        ${formHtml}
+      </div>
+    </section>
+  </div>`;
+}
+
+function bootErrorView() {
+  return `<div class="boot-splash"><div class="auth-card" style="text-align:center">
+    <div class="kpi-ic err" style="margin:0 auto 12px;width:48px;height:48px;border-radius:14px">${icon('alert', 24)}</div>
+    <h1>${L('تعذر فتح اللوحة', 'Cannot open the panel')}</h1>
+    <p class="muted" style="margin:8px 0 18px">${esc(S.err || L('خطأ غير معروف', 'Unknown error'))}</p>
+    <button class="btn primary" data-act="retryBoot">${L('إعادة المحاولة', 'Retry')}</button>
+  </div></div>`;
+}
+
+function pageMeta() {
+  const r = S.route;
+  if (r.page === 'dashboard') return [L('نظرة عامة', 'Overview'), L('ملخص أداء هيتلك والثقة والتسليم', 'Heetlak performance, trust and delivery')];
+  if (r.page === 'orders') return r.sub ? [L(`الطلب #${r.sub}`, `Order #${r.sub}`), L('تفاصيل الطلب وتوثيق التسليم', 'Order details and delivery record')] : [L('الطلبات', 'Orders'), L('كل الطلبات والحالات والمدفوعات', 'All orders, statuses and payments')];
+  if (r.page === 'payments') return [L('المدفوعات', 'Payments'), L('الإيصالات والاسترداد', 'Receipts and refunds')];
+  if (r.page === 'trust') {
+    const map = {
+      overview: ['ملخص الثقة', 'Trust overview'], flags: ['الموقع والتوقيت', 'Location & time'], reports: ['البلاغات', 'Reports'],
+      ratings: ['التقييمات', 'Ratings'], audit: ['سجل التدقيق', 'Audit log'],
+      cases: [r.id ? 'نزاع / مراجعة' : 'النزاعات', r.id ? 'Dispute / review' : 'Disputes'],
+    };
+    const m = map[r.sub] || map.overview;
+    return [L(m[0], m[1]), 'HEETLAK TRUST'];
+  }
+  if (r.page === 'reviews') return [L('مراجعة المحتوى', 'Content review'), L('الأيقونات والأغلفة والوصفات', 'Icons, covers and prescriptions')];
+  if (r.page === 'businesses') return [L('الأنشطة', 'Businesses'), L('المتاجر والمطاعم والصيدليات والعمل المنزلي', 'Stores, restaurants, pharmacies and home businesses')];
+  if (r.page === 'users') return [L('المستخدمون والأدوار', 'Users & roles'), L('الحسابات وصلاحياتها', 'Accounts and permissions')];
+  if (r.page === 'settings') return [L('الإعدادات', 'Settings'), L('العمولات والتوصيل وHEETLAK TRUST', 'Commission, delivery and HEETLAK TRUST')];
+  if (r.page === 'campaigns') return [L('الحملات', 'Campaigns'), L('صورة Header الشاشة الرئيسية', 'Home header image')];
+  if (r.page === 'comm') return [L('مركز المراسلات', 'Communication center'), L('البريد والإشعارات والقواعد', 'Email, notifications and rules')];
+  if (r.page === 'mail') return [L('HAOMA MAIL', 'HAOMA MAIL'), L('البريد المؤسسي (Cloudflare + Resend)', 'Corporate email (Cloudflare + Resend)')];
+  return [L('نظرة عامة', 'Overview'), ''];
+}
+
+function pageBody() {
+  const r = S.route;
+  if (r.page === 'orders') return pageOrders(r.sub);
+  if (r.page === 'payments') return pagePayments();
+  if (r.page === 'trust') return pageTrust(r.sub || 'overview', r.id);
+  if (r.page === 'reviews') return pageReviews();
+  if (r.page === 'businesses') return pageBusinesses();
+  if (r.page === 'users') return pageUsers();
+  if (r.page === 'settings') return pageSettings();
+  if (r.page === 'campaigns') return pageCampaigns();
+  if (r.page === 'comm') return pageComm();
+  if (r.page === 'mail') { S.ui.commTab = S.ui.commTab || 'mailboxes'; loadCommMailboxes(); return pageComm(); }
+  return pageDashboard();
+}
+
+function shell() {
+  const meta = pageMeta();
+  const stats = computeStats();
+  const r = S.route;
+  const active = r.page === 'trust' ? 'trust/' + (r.sub || 'overview') : r.page;
+  const nav = [
+    { label: L('الرئيسية', 'Main'), items: [{ key: 'dashboard', hash: '#/dashboard', ic: 'grid', label: L('نظرة عامة', 'Overview') }] },
+    {
+      label: L('العمليات', 'Operations'),
+      items: [
+        { key: 'orders', hash: '#/orders', ic: 'receipt', label: L('الطلبات', 'Orders'), badge: stats.active, bcls: '' },
+        { key: 'payments', hash: '#/payments', ic: 'card', label: L('المدفوعات', 'Payments') },
+      ],
+    },
+    {
+      label: 'HEETLAK TRUST',
+      items: [
+        { key: 'trust/overview', hash: '#/trust/overview', ic: 'shield', label: L('ملخص الثقة', 'Trust overview') },
+        { key: 'trust/flags', hash: '#/trust/flags', ic: 'pin', label: L('الموقع والتوقيت', 'Location & time'), badge: stats.geoFlags, bcls: '' },
+        { key: 'trust/reports', hash: '#/trust/reports', ic: 'alert', label: L('البلاغات', 'Reports'), badge: stats.openReports, bcls: 'warn' },
+        { key: 'trust/cases', hash: '#/trust/cases', ic: 'scale', label: L('النزاعات', 'Disputes'), badge: stats.openCases, bcls: 'err' },
+        { key: 'trust/ratings', hash: '#/trust/ratings', ic: 'star', label: L('التقييمات', 'Ratings') },
+        { key: 'trust/audit', hash: '#/trust/audit', ic: 'link', label: L('سجل التدقيق', 'Audit log') },
+      ],
+    },
+    {
+      label: L('الإدارة', 'Management'),
+      items: [
+        { key: 'reviews', hash: '#/reviews', ic: 'image', label: L('مراجعة المحتوى', 'Content review'), badge: stats.pendingReviews, bcls: 'warn' },
+        { key: 'businesses', hash: '#/businesses', ic: 'store', label: L('الأنشطة', 'Businesses') },
+        { key: 'users', hash: '#/users', ic: 'users', label: L('المستخدمون', 'Users') },
+        { key: 'settings', hash: '#/settings', ic: 'gear', label: L('الإعدادات', 'Settings') },
+        { key: 'campaigns', hash: '#/campaigns', ic: 'image', label: L('الحملات', 'Campaigns') },
+        { key: 'comm', hash: '#/comm', ic: 'mail', label: L('مركز المراسلات', 'Communication') },
+        { key: 'mail', hash: '#/mail', ic: 'mail', label: L('HAOMA MAIL', 'HAOMA MAIL') },
+      ],
+    },
+  ];
+  const navHtml = nav.map((g) => `<div class="nav-group"><div class="nav-label">${esc(g.label)}</div>${g.items.map((it) => `<a class="nav-item ${active === it.key ? 'active' : ''}" href="${it.hash}">${icon(it.ic, 18)}<span>${esc(it.label)}</span>${it.badge > 0 ? `<span class="badge ${it.bcls || ''} num">${it.badge}</span>` : ''}</a>`).join('')}</div>`).join('');
+  const admin = S.admin || { name: 'Admin', email: '' };
+  const initial = (admin.name || 'A').trim().charAt(0).toUpperCase();
+  const demo = D().meta && D().meta.demo;
+  const themeIcon = S.theme === 'dark' ? 'sun' : 'moon';
+  return `<div class="app">
+    <aside class="sidebar" aria-label="${esc(L('القائمة الرئيسية', 'Main navigation'))}">
+      <div class="brand">${logoSvg(38)}<div class="brand-name"><b>HEETLAK</b><span>CONTROL</span></div><span class="brand-domain">haoma.ly</span></div>
+      <nav class="nav">${navHtml}</nav>
+      <div class="sidebar-foot">
+        <div class="admin-card"><span class="avatar">${esc(initial)}</span><div style="min-width:0"><b>${esc(admin.name || '')}</b><span>${esc(admin.email || '')}</span></div></div>
+        <button class="btn" data-act="logout">${icon('logout', 17)} ${L('تسجيل الخروج', 'Sign out')}</button>
+      </div>
+    </aside>
+    <div class="scrim" data-act="menuClose"></div>
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn only-mobile" data-act="menuOpen" aria-label="${esc(L('القائمة', 'Menu'))}">${icon('menu', 21)}</button>
+        <div class="tb-title"><h1>${esc(meta[0])}</h1><p>${esc(meta[1])}</p></div>
+        <div class="tb-actions">
+          ${demo ? `<span class="pill warn">${L('بيانات تجريبية', 'Demo data')}</span>` : ''}
+          <button class="icon-btn" data-act="refresh" aria-label="${esc(L('تحديث', 'Refresh'))}" title="${esc(L('تحديث البيانات', 'Refresh data'))}">${icon('refresh', 18)}</button>
+          <button class="btn sm" data-act="lang" aria-label="${esc(L('تغيير اللغة', 'Change language'))}">${S.lang === 'ar' ? 'EN' : 'عربي'}</button>
+          <button class="icon-btn" data-act="theme" aria-label="${esc(L('الوضع الداكن', 'Dark mode'))}" title="${esc(L('تبديل المظهر', 'Toggle theme'))}">${icon(themeIcon, 18)}</button>
+          <button class="icon-btn only-mobile" data-act="logout" aria-label="${esc(L('تسجيل الخروج', 'Sign out'))}">${icon('logout', 18)}</button>
+        </div>
+      </header>
+      <main class="content">${pageBody()}</main>
+    </div>
+  </div>`;
+}
+
+function notFoundView(msg) {
+  return `<div class="card"><div class="empty">${icon('search', 34)}<span>${esc(msg || L('العنصر غير موجود', 'Item not found'))}</span><a class="btn sm outline" href="#/dashboard">${L('العودة للنظرة العامة', 'Back to overview')}</a></div></div>`;
+}
+function backLink(hash, label) {
+  return `<a class="btn sm ghost" href="${hash}" style="padding-inline-start:6px">${icon('chev', 17, 'arrow flip-ltr')} ${esc(label)}</a>`;
+}

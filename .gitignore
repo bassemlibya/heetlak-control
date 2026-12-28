@@ -1,0 +1,15 @@
+node_modules/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+.DS_Store
+*.keystore
+*.jks
+keystore.properties
+dist/
+
+panel/.wrangler/
+panel/.dev.vars

@@ -1,0 +1,15 @@
+# Local development only. Production hosting is Freebuff Sites (see panel/README.md).
+name = "heetlak-control"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[assets]
+directory = "public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "heetlak-control-local"
+database_id = "00000000-0000-0000-0000-000000000000"

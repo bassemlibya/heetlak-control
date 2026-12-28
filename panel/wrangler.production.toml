@@ -1,0 +1,22 @@
+# Production deployment for HEETLAK CONTROL (Cloudflare Worker + D1).
+# Deploy with: CLOUDFLARE_API_TOKEN=... npx wrangler deploy --config wrangler.production.toml
+name = "heetlak-control"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[assets]
+directory = "public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "heetlak-control-prod"
+database_id = "73debe42-594c-449e-8ea7-2c2ffc4500a9"
+
+# Custom domain (creates DNS record automatically on the haoma.ly zone).
+[[routes]]
+pattern = "admin.haoma.ly"
+zone_name = "haoma.ly"
+custom_domain = true

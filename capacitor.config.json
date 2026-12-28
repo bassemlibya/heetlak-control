@@ -1,0 +1,24 @@
+{
+  "appId": "ly.heetlak.app",
+  "appName": "هيتلك",
+  "webDir": "www",
+  "backgroundColor": "#191724",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 800,
+      "launchAutoHide": true,
+      "backgroundColor": "#191724",
+      "showSpinner": false,
+      "androidScaleType": "CENTER_CROP"
+    },
+    "SystemBars": {
+      "style": "DEFAULT",
+      "insetsHandling": "native"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "entrypoint": "worker.js",
+  "compatibilityDate": "2026-12-01",
+  "modules": [
+    { "name": "worker.js", "type": "esm", "path": "./panel/worker.js" },
+    { "name": "comm.js", "type": "esm", "path": "./panel/comm.js" },
+    { "name": "identity.js", "type": "esm", "path": "./panel/identity.js" }
+  ],
+  "assetsDirectory": "./panel/public",
+  "spa": true
+}
