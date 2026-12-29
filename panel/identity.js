@@ -1,5 +1,6 @@
 /* HEETLAK CONTROL — Unified Identity & Multi-Role (worker side, Phase 1) */
 'use strict';
+import { notifyUserEmail, sendEmail } from './mail.js';
 
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -118,6 +119,15 @@ async function ensureIdentitySchema(env) {
   for (const sql of ['ALTER TABLE identity_sessions ADD COLUMN user_agent TEXT', 'ALTER TABLE identity_sessions ADD COLUMN last_seen_at INTEGER']) {
     try { await env.DB.prepare(sql).run(); } catch (e) {}
   }
+  // Password recovery (email code hashes only; never the code itself).
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS password_resets (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id, created_at)'),
+    ]);
+  } catch (e) {}
   // seed roles
   for (const r of ROLES) {
     try { await env.DB.prepare('INSERT OR IGNORE INTO roles (code,name_ar,name_en,description) VALUES (?,?,?,?)').bind(r.code, r.ar, r.en, '').run(); } catch (e) {}
@@ -240,11 +250,16 @@ async function register(env, body) {
   } catch (e) { return { error: 'register_failed', detail: String(e && e.message) }; }
   await ensureDefaultRole(env, id, 'self');
   await identityAudit(env, 'user', id, 'user_registered', 'user', id, null, JSON.stringify({ phone, name, haomaId: hid }), '');
+  if (email) await notifyUserEmail(env, id, 'welcome', { name });
   return { ok: true, userId: id, haomaId: hid };
 }
 
 async function login(env, phone, password) {
-  const row = await env.DB.prepare('SELECT * FROM users WHERE phone = ?').bind(phone).first();
+  const ident = String(phone == null ? '' : phone).trim();
+  const byEmail = ident.includes('@');
+  const row = byEmail
+    ? await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ?').bind(ident.toLowerCase()).first()
+    : await env.DB.prepare('SELECT * FROM users WHERE phone = ?').bind(ident).first();
   if (!row) return { error: 'bad_credentials' };
   if (row.status !== 'active') return { error: 'account_suspended' };
   const hash = await hashPw(password, row.salt);
@@ -292,6 +307,59 @@ async function verifyOtp(env, phone, code) {
   if (row.expires_at < now()) return { error: 'code_expired' };
   await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
   await env.DB.prepare('UPDATE users SET phone_verified = 1 WHERE phone = ?').bind(phone).run();
+  return { ok: true };
+}
+
+/* Password recovery: email a 6-digit code via Resend, store only its hash. */
+async function forgotPassword(env, emailRaw) {
+  const email = String(emailRaw == null ? '' : emailRaw).trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { error: 'bad_email' };
+  const u = await env.DB.prepare('SELECT id, name, email, status FROM users WHERE lower(email) = ?').bind(email).first();
+  // Always answer ok to avoid account enumeration.
+  if (!u || u.status !== 'active') return { ok: true };
+  const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND created_at > ?').bind(u.id, now() - 15 * 60 * 1000).first();
+  if ((Number(recent && recent.n) || 0) >= 3) return { error: 'too_many_requests' };
+  const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+  const id = 'pr' + now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const codeHash = await sha256(email + ':' + code);
+  await env.DB.prepare('INSERT INTO password_resets (id,user_id,code_hash,expires_at,used,tries,created_at) VALUES (?,?,?,?,0,0,?)').bind(id, u.id, codeHash, now() + 15 * 60 * 1000, now()).run();
+  let delivery = 'not_configured';
+  try {
+    const res = await sendEmail(env, {
+      to: email, subject: 'هيتلك · رمز استعادة كلمة المرور',
+      html: `<!doctype html><html lang="ar" dir="rtl"><body style="font-family:Tahoma,Arial,sans-serif;background:#f4f5f7;padding:24px"><div style="max-width:520px;margin:auto;background:#fff;border-radius:12px;padding:24px;border:1px solid #e5e7eb"><h2 style="margin:0 0 12px">استعادة كلمة المرور</h2><p style="line-height:1.8">رمز الاستعادة الخاص بك صالح لمدة 15 دقيقة:</p><div style="font:700 28px monospace;letter-spacing:6px;text-align:center;background:#f3f0fa;border-radius:10px;padding:12px">${code}</div><p style="color:#475569;line-height:1.7;font-size:14px">Password reset code for heetlak. It expires in 15 minutes. If you did not request it, ignore this email.</p></div></body></html>`,
+      text: 'HEETLAK password reset code: ' + code + ' (valid 15 minutes)',
+    });
+    delivery = res && res.ok ? 'sent' : ((res && res.error) || 'failed');
+  } catch (e) { delivery = 'failed'; }
+  await identityAudit(env, 'user', u.id, 'password_reset_requested', 'user', u.id, null, JSON.stringify({ delivery }), 'auth');
+  if (delivery !== 'sent') return { error: 'email_not_configured' };
+  return { ok: true };
+}
+
+async function resetPassword(env, body) {
+  const b = body || {};
+  const email = String(b.email == null ? '' : b.email).trim().toLowerCase();
+  const code = String(b.code == null ? '' : b.code).trim();
+  const password = typeof b.password === 'string' ? b.password : '';
+  if (!email || !/^\d{6}$/.test(code)) return { error: 'bad_code' };
+  if (password.length < 8) return { error: 'weak_password' };
+  const u = await env.DB.prepare('SELECT id, status, salt, password_hash FROM users WHERE lower(email) = ?').bind(email).first();
+  if (!u || u.status !== 'active') return { error: 'bad_code' };
+  const row = await env.DB.prepare('SELECT * FROM password_resets WHERE user_id = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(u.id).first();
+  if (!row) return { error: 'bad_code' };
+  if (row.expires_at < now()) return { error: 'code_expired' };
+  if ((row.tries || 0) >= 5) return { error: 'too_many_attempts' };
+  const h = await sha256(email + ':' + code);
+  if (!safeEq(h, row.code_hash)) {
+    await env.DB.prepare('UPDATE password_resets SET tries = tries + 1 WHERE id = ?').bind(row.id).run();
+    return { error: 'bad_code' };
+  }
+  const { salt, hash } = await makePw(password);
+  await env.DB.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').bind(hash, salt, u.id).run();
+  await env.DB.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').bind(row.id).run();
+  await env.DB.prepare('UPDATE identity_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').bind(now(), u.id).run();
+  await identityAudit(env, 'user', u.id, 'password_reset_completed', 'user', u.id, null, null, 'auth');
   return { ok: true };
 }
 
@@ -683,7 +751,7 @@ export {
   hashPw, makePw, safeEq,
   ROLES, PERMISSIONS, ROLE_PERMS, throttleCheck, throttleFail, throttleClear,
   ensureIdentitySchema, getIdentitySession, createSession, makeSessionCookie, getCookie,
-  register, login, sendOtp, verifyOtp, me, switchRole, listUsers, getUser, setUserRole,
+  register, login, forgotPassword, resetPassword, sendOtp, verifyOtp, me, switchRole, listUsers, getUser, setUserRole,
   revokeSessions, activeRoles, userPermissions, hasPermission, identityAudit, haomaId,
   ensureRole, listBusinesses, getBusiness, createBusiness, updateBusiness,
   listStores, createStore, updateStore,

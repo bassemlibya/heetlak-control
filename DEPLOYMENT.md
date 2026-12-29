@@ -19,4 +19,10 @@ Or push to `main` to trigger GitHub Actions.
 3. Re-run smoke tests: `/api/status`, `/api/catalog`.
 
 ## Secrets
-Set via Wrangler secrets: `RESEND_API_KEY`, `RESALA_API_KEY`.
+Set via Wrangler secrets: `RESEND_API_KEY`, `RESALA_API_KEY`, `FIREBASE_SERVICE_ACCOUNT` (Firebase service account JSON for FCM push; see docs/FIREBASE.md).
+
+## Firebase (free tier)
+
+- Push notifications: Cloudflare Worker sends FCM HTTP v1 messages to Android devices registered by the apps. See `docs/FIREBASE.md`.
+- Android app: place `google-services.json` in `android/app/` before building. Without it the build still works but push, Analytics and Crashlytics stay off.
+- App Distribution: manual GitHub workflow `Firebase App Distribution` (needs `FIREBASE_SERVICE_ACCOUNT` and `FIREBASE_ANDROID_APP_ID` repo secrets).

@@ -71,6 +71,10 @@ function pageMeta() {
   if (r.page === 'payments') return [L('المدفوعات', 'Payments'), L('الإيصالات والاسترداد', 'Receipts and refunds')];
   if (r.page === 'paycenter') return [L('مركز الدفع', 'Payment center'), L('طرق الدفع وإعداداتها', 'Payment methods and settings')];
   if (r.page === 'livemap') return [L('الخريطة الحية', 'Live map'), L('مراقبة المندوبين والمنشآت والطلبات', 'Track drivers, businesses and orders live')];
+  if (r.page === 'dispatch') return [L('مركز الإرسال', 'Dispatch center'), L('الخريطة، طابور الطلبات، إسناد المناديب، والاستثناءات', 'Map, order queue, courier assignment and exceptions')];
+  if (r.page === 'performance') return [L('أداء المناديب', 'Courier performance'), L('الإنتاجية والالتزام بالوقت والمستحقات', 'Productivity, on-time rate and earnings')];
+  if (r.page === 'settlements') return [L('التسويات المالية', 'Financial settlements'), L('مستحقات المتاجر والمناديب وصافي المنصة', 'Merchant and courier payouts and platform net')];
+  if (r.page === 'merchants') return [L('عمليات المتاجر', 'Merchant operations'), L('الحالة وسرعة القبول والتجهيز والإلغاءات', 'Status, acceptance and preparation speed, cancellations')];
   if (r.page === 'trust') {
     const map = {
       overview: ['ملخص الثقة', 'Trust overview'], flags: ['الموقع والتوقيت', 'Location & time'], reports: ['البلاغات', 'Reports'],
@@ -96,6 +100,10 @@ function pageBody() {
   if (r.page === 'payments') return pagePayments();
   if (r.page === 'paycenter') return pagePaymentCenter();
   if (r.page === 'livemap') return pageLiveMap();
+  if (r.page === 'dispatch') return pageDispatch();
+  if (r.page === 'performance') return pagePerformance();
+  if (r.page === 'settlements') return pageSettlements();
+  if (r.page === 'merchants') return pageMerchants();
   if (r.page === 'trust') return pageTrust(r.sub || 'overview', r.id);
   if (r.page === 'reviews') return pageReviews();
   if (r.page === 'businesses') return pageBusinesses();
@@ -117,7 +125,11 @@ function shell() {
     {
       label: L('العمليات', 'Operations'),
       items: [
+        { key: 'dispatch', hash: '#/dispatch', ic: 'pin', label: L('مركز الإرسال', 'Dispatch center') },
         { key: 'orders', hash: '#/orders', ic: 'receipt', label: L('الطلبات', 'Orders'), badge: stats.active, bcls: '' },
+        { key: 'performance', hash: '#/performance', ic: 'bike', label: L('أداء المناديب', 'Courier performance') },
+        { key: 'settlements', hash: '#/settlements', ic: 'card', label: L('التسويات المالية', 'Financial settlements') },
+        { key: 'merchants', hash: '#/merchants', ic: 'store', label: L('عمليات المتاجر', 'Merchant operations') },
         { key: 'payments', hash: '#/payments', ic: 'card', label: L('المدفوعات', 'Payments') },
         { key: 'paycenter', hash: '#/paycenter', ic: 'card', label: L('مركز الدفع', 'Payment center') },
         { key: 'livemap', hash: '#/livemap', ic: 'pin', label: L('الخريطة الحية', 'Live map') },

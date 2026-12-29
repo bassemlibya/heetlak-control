@@ -46,6 +46,7 @@
   async function loadDrivers() { try { const r = await api2('/admin/drivers', 'GET'); LV.drivers = r.drivers || []; } catch (e) { LV.drivers = []; } }
   async function loadNotifs() { try { const r = await api2('/admin/notifications', 'GET'); LV.notifs = r.notifications || []; } catch (e) { LV.notifs = []; } }
   async function loadSettings() { try { const r = await api2('/admin/settings', 'GET'); LV.settings = r.settings || {}; } catch (e) { LV.settings = {}; } }
+  async function loadDevices() { try { LV.devices = await api2('/admin/devices', 'GET'); } catch (e) { LV.devices = { devices: [], total: 0, active: 0, configured: false, err: true }; } }
 
   function refreshAll() { loadOrders(); loadStores(); loadDrivers(); loadNotifs(); loadSettings(); }
 
@@ -201,48 +202,96 @@
 
   /* ---------- stores & products ---------- */
   let lvProdStore = '';
+  let lvEditStore = '';
+  let lvShowArchived = false;
   function pageBusinesses() {
     if (!LV.stores) { loadStores(); loadDrivers(); return `<div class="card"><div class="empty"><span class="spinner"></span></div></div>`; }
     if (!LV.products) loadProducts();
     const list = LV.stores || [];
     const prods = LV.products || [];
     const owners = LV.owners || [];
-    const ps = lvProdStore || (list[0] && list[0].id) || '';
+    const visible = list.filter((b) => lvShowArchived || b.status !== 'archived');
+    const archivedCount = list.filter((b) => b.status === 'archived').length;
+    const ps = lvProdStore || ((visible[0] || list[0]) && (visible[0] || list[0]).id) || '';
     const btypes = { rest: L('مطعم', 'Restaurant'), groc: L('سوق', 'Grocery'), phar: L('صيدلية', 'Pharmacy'), ret: L('متجر', 'Store'), hb: L('عمل منزلي', 'Home business') };
-    const cards = list.map((b) => {
+    const statusPill = (b) => {
+      if (b.status === 'archived') return `<span class="pill">${L('مؤرشف', 'Archived')}</span>`;
+      if (b.status === 'suspended') return `<span class="pill">${L('موقوف', 'Suspended')}</span>`;
+      if (b.status !== 'active') return `<span class="pill warn">${esc(b.status || '—')}</span>`;
+      return `<span class="pill ${b.is_open ? 'ok' : 'err'}">${b.is_open ? L('مفتوح', 'Open') : L('مغلق', 'Closed')}</span>`;
+    };
+    const editForm = (b) => `<form data-live="storeSave" data-id="${esc(b.id)}" class="card flat" style="background:var(--surface-2);padding:12px;border-radius:12px;display:flex;flex-direction:column;gap:10px">
+      <input type="hidden" name="id" value="${esc(b.id)}">
+      <div class="input-group c3">
+        <label class="field"><span>${L('الاسم بالعربية', 'Name (Arabic)')}</span><input class="input" name="name_ar" value="${esc(b.name_ar || '')}" required></label>
+        <label class="field"><span>${L('الاسم بالإنجليزية', 'Name (English)')}</span><input class="input" name="name_en" dir="ltr" value="${esc(b.name_en || '')}"></label>
+        <label class="field"><span>${L('النوع', 'Type')}</span><select class="input" name="type">${[['rest', L('مطعم', 'Restaurant')], ['groc', L('سوق', 'Grocery')], ['phar', L('صيدلية', 'Pharmacy')], ['ret', L('متجر', 'Store')], ['hb', L('عمل منزلي', 'Home business')]].map(([k, n]) => `<option value="${k}" ${b.type === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+      </div>
+      <div class="input-group c3">
+        <label class="field"><span>${L('المدينة', 'City')}</span><input class="input" name="city" dir="ltr" value="${esc(b.city || '')}"></label>
+        <label class="field"><span>${L('رسم التوصيل (د.ل)', 'Delivery fee (LYD)')}</span><input class="input num" name="delivery_fee" type="number" min="0" step="0.5" value="${((b.delivery_fee || 0) / 1000).toFixed(3)}"></label>
+        <label class="field"><span>${L('مدة التحضير', 'ETA')}</span><input class="input" name="eta" dir="ltr" value="${esc(b.eta || '')}"></label>
+      </div>
+      <div class="input-group c3">
+        <label class="field"><span>${L('الهاتف', 'Phone')}</span><input class="input" name="phone" dir="ltr" value="${esc(b.phone || '')}"></label>
+        <label class="field"><span>${L('خط العرض (lat)', 'Latitude')}</span><input class="input num" name="lat" type="number" step="0.000001" dir="ltr" value="${b.lat != null ? b.lat : ''}"></label>
+        <label class="field"><span>${L('خط الطول (lng)', 'Longitude')}</span><input class="input num" name="lng" type="number" step="0.000001" dir="ltr" value="${b.lng != null ? b.lng : ''}"></label>
+      </div>
+      <label class="field"><span>${L('وصف مختصر', 'Short description')}</span><input class="input" name="description" value="${esc(b.description || '')}"></label>
+      <div class="row wrap" style="gap:12px;justify-content:space-between">
+        <label class="switch"><input type="checkbox" name="is_open" ${b.is_open ? 'checked' : ''}> ${L('مفتوح للطلبات', 'Open for orders')}</label>
+        <div class="row"><button type="button" class="btn sm ghost" data-live="storeEdit" data-id="${esc(b.id)}">${L('إلغاء', 'Cancel')}</button><button type="submit" class="btn sm primary">${icon('check', 15)} ${L('حفظ التعديلات', 'Save changes')}</button></div>
+      </div>
+    </form>`;
+    const cards = visible.map((b) => {
       const bp = prods.filter((p) => p.business_id === b.id);
-      return `<div class="card" style="display:flex;flex-direction:column;gap:10px">
-        <div class="row"><span class="b-ic ${esc(b.type || 'ret')}" style="width:42px;height:42px;border-radius:12px">${icon(BIZ_ICON[b.type] || 'store', 20)}</span><div style="flex:1;min-width:0"><b style="display:block">${esc(L(b.name_ar, b.name_en || b.name_ar))}</b><span class="muted" style="font-size:12px">${esc(btypes[b.type] || b.type)} · ${esc(b.city || '—')}</span></div>${b.status === 'active' ? `<span class="pill ${b.is_open ? 'ok' : 'err'}">${b.is_open ? L('مفتوح', 'Open') : L('مغلق', 'Closed')}</span>` : `<span class="pill">${L('موقوف', 'Suspended')}</span>`}</div>
+      return `<div class="card" style="display:flex;flex-direction:column;gap:10px${b.status === 'archived' ? ';opacity:.8' : ''}">
+        <div class="row"><span class="b-ic ${esc(b.type || 'ret')}" style="width:42px;height:42px;border-radius:12px">${icon(BIZ_ICON[b.type] || 'store', 20)}</span><div style="flex:1;min-width:0"><b style="display:block">${esc(L(b.name_ar, b.name_en || b.name_ar))}</b><span class="muted" style="font-size:12px">${esc(btypes[b.type] || b.type)} · ${esc(b.city || '—')}</span></div>${statusPill(b)}</div>
         <div class="kv">
           <div class="kv-row"><span>${L('رسم التوصيل', 'Delivery fee')}</span><span class="num">${money(b.delivery_fee || 0)}</span></div>
           <div class="kv-row"><span>${L('مدة التحضير', 'ETA')}</span><span><bdi dir="ltr">${esc(b.eta || '')}</bdi></span></div>
           <div class="kv-row"><span>${L('المنتجات', 'Products')}</span><span class="num">${b.products != null ? b.products : bp.length}</span></div>
+          <div class="kv-row"><span>${L('الطلبات', 'Orders')}</span><span class="num">${b.orders_count != null ? b.orders_count : '—'}</span></div>
         </div>
         <div class="row wrap">
           ${b.status === 'active' ? `<button class="btn sm ${b.is_open ? 'outline' : 'primary'}" data-live="storeOpen" data-id="${esc(b.id)}" data-arg="${b.is_open ? 0 : 1}">${icon(b.is_open ? 'lock' : 'check', 15)} ${b.is_open ? L('إغلاق مؤقت', 'Close temporarily') : L('فتح المتجر', 'Open store')}</button>` : ''}
-          <button class="btn sm outline" data-live="prodPick" data-id="${esc(b.id)}">${icon('bag', 15)} ${L('المنتجات', 'Products')}</button>
-          <button class="btn sm outline" data-live="storeEdit" data-id="${esc(b.id)}">${icon('gear', 15)} ${L('تعديل الرسوم', 'Edit fee')}</button>
-          ${b.status === 'active' ? `<button class="btn sm danger" data-live="storeSuspend" data-id="${esc(b.id)}">${icon('trash', 15)} ${L('إيقاف', 'Suspend')}</button>` : `<button class="btn sm ok" data-live="storeResume" data-id="${esc(b.id)}">${L('إعادة تفعيل', 'Reactivate')}</button>`}
+          ${b.status === 'active' ? `<button class="btn sm outline" data-live="prodPick" data-id="${esc(b.id)}">${icon('bag', 15)} ${L('المنتجات', 'Products')}</button>` : ''}
+          <button class="btn sm outline" data-live="storeEdit" data-id="${esc(b.id)}">${icon('gear', 15)} ${L('تعديل', 'Edit')}</button>
+          ${b.status !== 'archived' ? `<button class="btn sm outline" data-live="storeArchive" data-id="${esc(b.id)}">${icon('trash', 15)} ${L('أرشفة', 'Archive')}</button>` : `<button class="btn sm ok" data-live="storeResume" data-id="${esc(b.id)}">${L('استعادة', 'Restore')}</button>`}
+          ${b.status === 'suspended' ? `<button class="btn sm ok" data-live="storeResume" data-id="${esc(b.id)}">${L('إعادة تفعيل', 'Reactivate')}</button>` : ''}
+          ${(b.orders_count || 0) === 0 ? `<button class="btn sm danger" data-live="storeDelete" data-id="${esc(b.id)}">${icon('x', 15)} ${L('حذف', 'Delete')}</button>` : `<button class="btn sm danger" disabled title="${esc(L('لا يمكن الحذف لوجود طلبات — استخدم الأرشفة', 'Cannot delete: orders exist — use archive'))}">${icon('x', 15)} ${L('حذف', 'Delete')}</button>`}
         </div>
+        ${lvEditStore === b.id ? editForm(b) : ''}
       </div>`;
     }).join('');
     const curStore = list.find((x) => x.id === ps);
-    const prodRows = curStore ? prods.filter((p) => p.business_id === ps).map((p) => `<tr>
-      <td><b>${esc(L(p.name_ar, p.name_en || p.name_ar))}</b></td>
-      <td><input class="input num" style="width:110px" type="number" min="0" step="0.5" value="${(p.price / 1000).toFixed(3)}" data-live-price="${esc(p.id)}" aria-label="price"></td>
+    const prodRows = curStore ? prods.filter((p) => p.business_id === ps).map((p) => `<tr data-prow="${esc(p.id)}">
+      <td><input class="input" data-lpf="name_ar" value="${esc(p.name_ar || '')}" aria-label="name" style="min-width:130px"></td>
+      <td><input class="input" data-lpf="name_en" dir="ltr" value="${esc(p.name_en || '')}" aria-label="name en" style="min-width:110px"></td>
+      <td><input class="input num" data-lpf="price" style="width:100px" type="number" min="0" step="0.5" value="${(p.price / 1000).toFixed(3)}" aria-label="price"></td>
+      <td><input class="input num" data-lpf="stock" style="width:90px" type="number" min="0" step="1" value="${p.stock != null ? p.stock : ''}" placeholder="${esc(L('غير محدود', 'Unlimited'))}" aria-label="stock"></td>
       <td><button class="chip ${p.available ? 'on' : ''}" data-live="prodAvail" data-id="${esc(p.id)}" data-arg="${p.available ? 0 : 1}">${p.available ? L('متاح', 'Available') : L('موقوف', 'Disabled')}</button></td>
-      <td><button class="btn sm outline" data-live="prodSave" data-id="${esc(p.id)}">${L('حفظ السعر', 'Save price')}</button></td>
+      <td><div class="row" style="gap:4px"><button class="btn sm outline" data-live="prodSave" data-id="${esc(p.id)}">${L('حفظ', 'Save')}</button><button class="btn sm danger" data-live="prodDelete" data-id="${esc(p.id)}">${icon('trash', 14)}</button></div></td>
     </tr>`).join('') : '';
-    return `<div class="page-head"><div class="grow"><h2>${L('الأنشطة والمتاجر', 'Stores & businesses')}</h2><p>${L('المتاجر والمطاعم والصيدليات والأنشطة المنزلية التي تظهر في تطبيق العميل.', 'Stores, restaurants, pharmacies and home businesses shown in the customer app.')}</p></div></div>
+    return `<div class="page-head"><div class="grow"><h2>${L('الأنشطة والمتاجر', 'Stores & businesses')}</h2><p>${L('إضافة وتعديل وأرشفة وحذف الأنشطة، وإدارة منتجاتها وأسعارها ومخزونها.', 'Add, edit, archive and delete businesses, and manage their products, prices and stock.')}</p></div>
+      <div class="row wrap" style="gap:8px">
+        ${archivedCount ? `<button class="chip ${lvShowArchived ? 'on' : ''}" data-live="storeShowArch">${L('المؤرشفة', 'Archived')} <span class="cnt">${archivedCount}</span></button>` : ''}
+        <button class="btn sm outline" data-live="storeRefresh">${icon('refresh', 15)} ${L('تحديث', 'Refresh')}</button>
+      </div>
+    </div>
     <div class="grid g2">${cards || `<div class="card"><div class="empty">${icon('store', 32)}<span>${L('لا أنشطة بعد. أضف أول متجر.', 'No businesses yet. Add the first store.')}</span></div></div>`}</div>
 
-    ${curStore ? `<div class="card" style="margin-top:14px"><div class="card-head"><h3>${L('منتجات', 'Products')} · ${esc(L(curStore.name_ar, curStore.name_en || curStore.name_ar))}</h3><span class="muted">${L('السعر بالدينار الليبي. التغييرات تظهر مباشرة في التطبيق.', 'Price in LYD. Changes appear in the app immediately.')}</span></div>
-      ${prodRows ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${L('المنتج', 'Product')}</th><th>${L('السعر (د.ل)', 'Price (LYD)')}</th><th>${L('الحالة', 'Status')}</th><th></th></tr></thead><tbody>${prodRows}</tbody></table></div>` : `<div class="empty">${L('لا منتجات لهذا المتجر.', 'No products for this store.')}</div>`}
+    ${curStore ? `<div class="card" style="margin-top:14px"><div class="card-head"><h3>${L('منتجات', 'Products')} · ${esc(L(curStore.name_ar, curStore.name_en || curStore.name_ar))}</h3><span class="muted">${L('عدّل الاسم والسعر والمخزون ثم اضغط حفظ. اترك المخزون فارغًا للمنتج غير المحدود.', 'Edit name, price and stock then press Save. Leave stock empty for unlimited.')}</span></div>
+      ${prodRows ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${L('المنتج', 'Product')}</th><th>${L('بالإنجليزية', 'English')}</th><th>${L('السعر (د.ل)', 'Price (LYD)')}</th><th>${L('المخزون', 'Stock')}</th><th>${L('الحالة', 'Status')}</th><th></th></tr></thead><tbody>${prodRows}</tbody></table></div>` : `<div class="empty">${L('لا منتجات لهذا المتجر.', 'No products for this store.')}</div>`}
       <form data-live="prodAdd" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
         <input type="hidden" name="business_id" value="${esc(ps)}">
         <input class="input" name="name_ar" placeholder="${L('اسم المنتج', 'Product name')}" style="flex:2;min-width:160px" required>
-        <input class="input" name="name_en" placeholder="${L('الاسم بالإنجليزية (اختياري)', 'English name (optional)')}" style="flex:2;min-width:140px">
+        <input class="input" name="name_en" dir="ltr" placeholder="${L('الاسم بالإنجليزية (اختياري)', 'English name (optional)')}" style="flex:2;min-width:140px">
         <input class="input num" name="price" type="number" min="0" step="0.5" placeholder="${L('السعر', 'Price')}" style="width:110px" required>
+        <input class="input num" name="stock" type="number" min="0" step="1" placeholder="${L('المخزون (اختياري)', 'Stock (optional)')}" style="width:130px">
+        <input class="input" name="category" placeholder="${L('التصنيف', 'Category')}" style="width:130px">
+        <input class="input" name="description" placeholder="${L('الوصف (اختياري)', 'Description (optional)')}" style="flex:2;min-width:150px">
+        <label class="switch"><input type="checkbox" name="rx"> ${L('وصفة طبية', 'Prescription')}</label>
         <button class="btn primary" type="submit" style="width:auto">${icon('plus', 16)} ${L('إضافة منتج', 'Add product')}</button>
       </form>
     </div>` : ''}
@@ -251,13 +300,22 @@
       <div class="card-head" style="margin-bottom:0"><h3>${L('إضافة متجر / نشاط', 'Add a store / business')}</h3></div>
       <div class="input-group c3">
         <label class="field"><span>${L('النوع', 'Type')}</span><select class="input" name="type"><option value="rest">${L('مطعم', 'Restaurant')}</option><option value="groc">${L('سوق', 'Grocery')}</option><option value="phar">${L('صيدلية', 'Pharmacy')}</option><option value="ret">${L('متجر', 'Store')}</option><option value="hb">${L('عمل منزلي', 'Home business')}</option></select></label>
-        <label class="field"><span>${L('الاسم', 'Name')}</span><input class="input" name="name_ar" placeholder="${L('اسم المتجر', 'Store name')}" required></label>
-        <label class="field"><span>${L('المدينة', 'City')}</span><input class="input" name="city" value="tri" dir="ltr"></label>
+        <label class="field"><span>${L('الاسم بالعربية', 'Name (Arabic)')}</span><input class="input" name="name_ar" placeholder="${L('اسم المتجر', 'Store name')}" required></label>
+        <label class="field"><span>${L('الاسم بالإنجليزية (اختياري)', 'Name (English, optional)')}</span><input class="input" name="name_en" dir="ltr"></label>
       </div>
       <div class="input-group c3">
-        <label class="field"><span>${L('المالك (حساب مستخدم)', 'Owner (user account)')}</span><select class="input" name="owner_user_id">${owners.length ? owners.map((x) => `<option value="${esc(x.user_id)}">${esc(x.name)} · ${esc(x.phone || '')}</option>`).join('') : `<option value="">${L('لا حسابات مؤهلة — امنح دور تاجر أو مندوب أولاً', 'No eligible accounts — grant a MERCHANT or DRIVER role first')}</option>`}</select></label>
+        <label class="field"><span>${L('المدينة', 'City')}</span><input class="input" name="city" value="tri" dir="ltr"></label>
         <label class="field"><span>${L('رسم التوصيل (د.ل)', 'Delivery fee (LYD)')}</span><input class="input num" name="delivery_fee" type="number" min="0" step="0.5" value="3"></label>
         <label class="field"><span>${L('مدة التحضير', 'ETA')}</span><input class="input" name="eta" value="30–45" dir="ltr"></label>
+      </div>
+      <div class="input-group c3">
+        <label class="field"><span>${L('الهاتف (اختياري)', 'Phone (optional)')}</span><input class="input" name="phone" dir="ltr"></label>
+        <label class="field"><span>${L('خط العرض (اختياري)', 'Latitude (optional)')}</span><input class="input num" name="lat" type="number" step="0.000001" dir="ltr"></label>
+        <label class="field"><span>${L('خط الطول (اختياري)', 'Longitude (optional)')}</span><input class="input num" name="lng" type="number" step="0.000001" dir="ltr"></label>
+      </div>
+      <div class="input-group c2">
+        <label class="field"><span>${L('المالك (حساب مستخدم)', 'Owner (user account)')}</span><select class="input" name="owner_user_id">${owners.length ? owners.map((x) => `<option value="${esc(x.user_id)}">${esc(x.name)} · ${esc(x.phone || '')}</option>`).join('') : `<option value="">${L('لا حسابات مؤهلة — امنح دور تاجر أو مندوب أولاً', 'No eligible accounts — grant a MERCHANT or DRIVER role first')}</option>`}</select></label>
+        <label class="field"><span>${L('وصف مختصر (اختياري)', 'Short description (optional)')}</span><input class="input" name="description"></label>
       </div>
       <button class="btn primary" type="submit" style="align-self:flex-start" ${owners.length ? '' : 'disabled'}>${icon('plus', 17)} ${L('إنشاء المتجر', 'Create store')}</button>
     </form>`;
@@ -270,6 +328,23 @@
   }
 
   /* ---------- settings ---------- */
+  function pushCard() {
+    if (!LV.devices) { loadDevices(); return `<div class="card" style="margin-top:14px"><div class="empty"><span class="spinner"></span></div></div>`; }
+    const d = LV.devices, list = d.devices || [];
+    const users = [];
+    const seen = {};
+    for (const x of list) { if (!seen[x.user_id] && x.active) { seen[x.user_id] = 1; users.push({ id: x.user_id, name: (x.user_name || x.user_id) + (x.user_phone ? ' · ' + x.user_phone : '') }); } }
+    return `<div class="card" style="margin-top:14px"><div class="card-head"><h3>${L('إشعارات Firebase (FCM)', 'Firebase push (FCM)')}</h3><span class="pill ${d.configured ? 'ok' : 'warn'}">${d.configured ? L('مهيأ', 'Configured') : L('غير مهيأ — أضف سر FIREBASE_SERVICE_ACCOUNT', 'Not configured — add FIREBASE_SERVICE_ACCOUNT secret')}</span></div>
+      <p class="muted" style="font-size:12.5px;margin-bottom:10px">${L('الأجهزة المسجلة: ', 'Registered devices: ')}<b class="num">${d.active || 0}</b> ${L('نشط من', 'active of')} <b class="num">${d.total || 0}</b>. ${L('كل إشعار طلب يُرسل تلقائياً كإشعار Firebase.', 'Every order notification is also sent as a Firebase push.')}</p>
+      ${list.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${L('المستخدم', 'User')}</th><th>${L('المنصة', 'Platform')}</th><th>${L('التطبيق', 'App')}</th><th>${L('الحالة', 'Status')}</th><th>${L('آخر تحديث', 'Updated')}</th></tr></thead><tbody>${list.slice(0, 12).map((x) => `<tr><td><b>${esc(x.user_name || x.user_id)}</b><span class="sub num" dir="ltr">${esc(x.user_phone || '')}</span></td><td class="num" dir="ltr">${esc(x.platform)}</td><td class="num" dir="ltr">${esc(x.app)}</td><td>${x.active ? `<span class="pill ok">${L('نشط', 'Active')}</span>` : `<span class="pill">${L('غير نشط', 'Inactive')}</span>`}</td><td class="num">${fmtDT(x.updated_at)}</td></tr>`).join('')}</tbody></table></div>` : `<div class="muted" style="font-size:13px">${L('لا أجهزة مسجلة بعد. سجّل الدخول من تطبيق أندرويد واسمح بالإشعارات.', 'No devices yet. Sign in from the Android app and allow notifications.')}</div>`}
+      ${users.length ? `<form data-live="pushTest" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
+        <select class="input" name="user_id" style="width:auto;min-width:160px">${users.slice(0, 40).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('')}</select>
+        <input class="input" name="title" placeholder="${L('عنوان الإشعار', 'Notification title')}" value="${esc(L('إشعار تجريبي', 'Test notification'))}" style="flex:1;min-width:140px">
+        <input class="input" name="body" placeholder="${L('نص الإشعار', 'Notification text')}" style="flex:2;min-width:160px">
+        <button class="btn primary" type="submit" style="width:auto">${icon('bell', 16)} ${L('إرسال إشعار تجريبي', 'Send test push')}</button>
+      </form>` : ''}
+    </div>`;
+  }
   function pageSettings() {
     if (!LV.settings) { loadSettings(); return `<div class="card"><div class="empty"><span class="spinner"></span></div></div>`; }
     if (S.ui.adminCats === null) loadAdminCats(true);
@@ -304,7 +379,8 @@
         <input class="input" data-form-field="catEn" dir="ltr" placeholder="Name (English)" style="flex:1;min-width:140px" value="${esc(S.form.catEn || '')}">
         <button class="btn primary" type="submit" style="width:auto">${icon('plus', 15)} ${L('إضافة', 'Add')}</button>
       </form>
-    </div>`;
+    </div>
+    ${pushCard()}`;
   }
 
 
@@ -544,7 +620,7 @@
     if (r.page === 'orders') loadOrders();
     if (r.page === 'payments') loadOrders();
     if (r.page === 'businesses') { loadStores(); loadProducts(); }
-    if (r.page === 'settings') loadSettings();
+    if (r.page === 'settings') { loadSettings(); loadDevices(); }
   });
 
   /* ---------- delegated events ---------- */
@@ -561,21 +637,51 @@
     if (act === 'oFilter') { LV.orders.status = arg; LV.orders.page = 1; LV.orders.list = null; loadOrders(); return; }
     if (act === 'oPage') { const n = LV.orders.page + (+arg); if (n < 1) return; LV.orders.page = n; loadOrders(); return; }
     if (act === 'prodPick') { lvProdStore = id; render(); return; }
-    if (act === 'storeEdit') {
-      const b = (LV.stores || []).find((x) => x.id === id); if (!b) return;
-      const v = window.prompt(L('رسم التوصيل بالدينار (مثال 3)', 'Delivery fee in LYD (e.g. 3)'), ((b.delivery_fee || 0) / 1000).toFixed(1));
-      if (v === null) return;
-      await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { delivery_fee: Math.round((+v) * 1000) }); toast(L('تم تحديث الرسم', 'Fee updated'), 'ok'); await loadStores(); });
+    if (act === 'storeRefresh') { await loadStores(); await loadProducts(); render(); return; }
+    if (act === 'storeShowArch') { lvShowArchived = !lvShowArchived; render(); return; }
+    if (act === 'storeEdit') { lvEditStore = lvEditStore === id ? '' : id; render(); return; }
+    if (act === 'storeOpen') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { is_open: +arg }); await loadStores(); render(); }); return; }
+    if (act === 'storeArchive') {
+      const ok = await confirmBox(L('أرشفة المتجر؟', 'Archive this store?'), L('سيختفي المتجر من تطبيق العميل مع منتجاته. يمكنك استعادته لاحقًا.', 'The store and its products will be hidden from the customer app. You can restore it later.'), L('أرشفة', 'Archive'), true);
+      if (!ok) return;
+      await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { status: 'archived' }); toast(L('تمت الأرشفة', 'Archived'), 'ok'); await loadStores(); await loadProducts(); render(); });
       return;
     }
-    if (act === 'storeOpen') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { is_open: +arg }); await loadStores(); }); return; }
-    if (act === 'storeSuspend') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'DELETE'); toast(L('تم إيقاف المتجر', 'Store suspended'), 'ok'); await loadStores(); }); return; }
-    if (act === 'storeResume') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { status: 'active', is_open: 1 }); toast(L('تم إعادة التفعيل', 'Store reactivated'), 'ok'); await loadStores(); }); return; }
+    if (act === 'storeResume') {
+      await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { status: 'active', is_open: 1 }); toast(L('تم إعادة التفعيل', 'Store reactivated'), 'ok'); await loadStores(); render(); });
+      return;
+    }
+    if (act === 'storeDelete') {
+      const ok = await confirmBox(L('حذف المتجر نهائيًا؟', 'Delete this store permanently?'), L('سيُحذف المتجر ومنتجاته نهائيًا. لا يمكن التراجع. المتاجر التي لها طلبات لا تُحذف — استخدم الأرشفة.', 'The store and its products will be removed permanently. Stores with orders cannot be deleted — use archive.'), L('حذف نهائي', 'Delete'), true);
+      if (!ok) return;
+      await run(async () => {
+        await api2('/admin/stores/' + encodeURIComponent(id), 'DELETE');
+        toast(L('تم حذف المتجر', 'Store deleted'), 'ok');
+        if (lvProdStore === id) lvProdStore = ''; if (lvEditStore === id) lvEditStore = '';
+        await loadStores(); await loadProducts(); render();
+      });
+      return;
+    }
     if (act === 'prodAvail') { await run(async () => { await api2('/admin/products/' + encodeURIComponent(id), 'PUT', { available: +arg }); await loadProducts(); render(); }); return; }
+    if (act === 'prodDelete') {
+      const ok = await confirmBox(L('حذف المنتج؟', 'Delete product?'), L('إذا كان المنتج مرتبطًا بطلبات سابقة فسيتم إيقافه فقط بدل حذفه.', 'If the product is linked to past orders it will be disabled instead of deleted.'), L('حذف', 'Delete'), true);
+      if (!ok) return;
+      await run(async () => { await api2('/admin/products/' + encodeURIComponent(id), 'DELETE'); toast(L('تم', 'Done'), 'ok'); await loadProducts(); await loadStores(); render(); });
+      return;
+    }
     if (act === 'prodSave') {
-      const inp = document.querySelector('[data-live-price="' + (window.CSS ? CSS.escape(id) : id) + '"]');
-      const v = inp ? +inp.value : NaN; if (!Number.isFinite(v) || v < 0) { toast(L('سعر غير صالح', 'Invalid price'), 'err'); return; }
-      await run(async () => { await api2('/admin/products/' + encodeURIComponent(id), 'PUT', { price: Math.round(v * 1000) }); toast(L('تم حفظ السعر', 'Price saved'), 'ok'); await loadProducts(); render(); });
+      const row = document.querySelector('[data-prow="' + (window.CSS ? CSS.escape(id) : id) + '"]');
+      if (!row) return;
+      const val = (k) => { const inp = row.querySelector('[data-lpf="' + k + '"]'); return inp ? inp.value : undefined; };
+      const price = +val('price');
+      if (!Number.isFinite(price) || price < 0) { toast(L('سعر غير صالح', 'Invalid price'), 'err'); return; }
+      const body = { name_ar: (val('name_ar') || '').trim(), name_en: (val('name_en') || '').trim(), price: Math.round(price * 1000) };
+      if (!body.name_ar) { toast(L('اسم المنتج مطلوب', 'Product name is required'), 'err'); return; }
+      const stRaw = (val('stock') || '').trim();
+      const stock = stRaw === '' ? null : Math.round(+stRaw);
+      if (stock !== null && (!Number.isFinite(stock) || stock < 0)) { toast(L('المخزون غير صالح', 'Invalid stock'), 'err'); return; }
+      body.stock = stock;
+      await run(async () => { await api2('/admin/products/' + encodeURIComponent(id), 'PUT', body); toast(L('تم حفظ المنتج', 'Product saved'), 'ok'); await loadProducts(); render(); });
       return;
     }
     if (act === 'oAction') {
@@ -608,13 +714,41 @@
     const kind = f.dataset.live;
     const fd = new FormData(f);
     if (kind === 'storeAdd') {
-      const body = { type: fd.get('type'), name_ar: String(fd.get('name_ar') || '').trim(), city: String(fd.get('city') || 'tri').trim(), owner_user_id: String(fd.get('owner_user_id') || ''), delivery_fee: Math.round((+(fd.get('delivery_fee') || 0)) * 1000), eta: String(fd.get('eta') || '30–45').trim() };
-      await run(async () => { await api2('/admin/stores', 'POST', body); toast(L('تم إنشاء المتجر', 'Store created'), 'ok'); await loadStores(); await loadDrivers(); });
+      const latRaw = String(fd.get('lat') || '').trim(), lngRaw = String(fd.get('lng') || '').trim();
+      const body = {
+        type: fd.get('type'), name_ar: String(fd.get('name_ar') || '').trim(), name_en: String(fd.get('name_en') || '').trim(),
+        city: String(fd.get('city') || 'tri').trim(), owner_user_id: String(fd.get('owner_user_id') || ''),
+        delivery_fee: Math.round((+(fd.get('delivery_fee') || 0)) * 1000), eta: String(fd.get('eta') || '30–45').trim(),
+        phone: String(fd.get('phone') || '').trim(), description: String(fd.get('description') || '').trim(),
+        lat: latRaw === '' ? null : +latRaw, lng: lngRaw === '' ? null : +lngRaw,
+      };
+      await run(async () => { await api2('/admin/stores', 'POST', body); toast(L('تم إنشاء المتجر', 'Store created'), 'ok'); await loadStores(); await loadDrivers(); render(); });
+      return;
+    }
+    if (kind === 'storeSave') {
+      const sid = f.dataset.id || String(fd.get('id') || '');
+      const latRaw = String(fd.get('lat') || '').trim(), lngRaw = String(fd.get('lng') || '').trim();
+      const body = {
+        name_ar: String(fd.get('name_ar') || '').trim(), name_en: String(fd.get('name_en') || '').trim(), type: fd.get('type'),
+        city: String(fd.get('city') || '').trim(), eta: String(fd.get('eta') || '').trim(), phone: String(fd.get('phone') || '').trim(),
+        delivery_fee: Math.round((+(fd.get('delivery_fee') || 0)) * 1000), description: String(fd.get('description') || '').trim(),
+        is_open: fd.get('is_open') ? 1 : 0, lat: latRaw === '' ? null : +latRaw, lng: lngRaw === '' ? null : +lngRaw,
+      };
+      await run(async () => { await api2('/admin/stores/' + encodeURIComponent(sid), 'PUT', body); toast(L('تم حفظ المتجر', 'Store saved'), 'ok'); lvEditStore = ''; await loadStores(); render(); });
       return;
     }
     if (kind === 'prodAdd') {
-      const body = { business_id: String(fd.get('business_id') || ''), name_ar: String(fd.get('name_ar') || '').trim(), name_en: String(fd.get('name_en') || '').trim(), price: Math.round((+(fd.get('price') || 0)) * 1000) };
-      await run(async () => { await api2('/admin/products', 'POST', body); toast(L('تمت إضافة المنتج', 'Product added'), 'ok'); await loadProducts(); render(); });
+      const stRaw = String(fd.get('stock') || '').trim();
+      const body = { business_id: String(fd.get('business_id') || ''), name_ar: String(fd.get('name_ar') || '').trim(), name_en: String(fd.get('name_en') || '').trim(), price: Math.round((+(fd.get('price') || 0)) * 1000), category: String(fd.get('category') || '').trim(), description: String(fd.get('description') || '').trim(), rx: fd.get('rx') ? 1 : 0, stock: stRaw === '' ? null : Math.round(+stRaw) };
+      await run(async () => { await api2('/admin/products', 'POST', body); toast(L('تمت إضافة المنتج', 'Product added'), 'ok'); await loadProducts(); await loadStores(); render(); });
+      return;
+    }
+    if (kind === 'pushTest') {
+      const body = { user_id: String(fd.get('user_id') || ''), title: String(fd.get('title') || '').trim(), body: String(fd.get('body') || '').trim() };
+      await run(async () => {
+        const r = await api2('/admin/push/test', 'POST', body);
+        toast(L('تم الإرسال: ', 'Sent: ') + (r.sent || 0) + ' / ' + (r.total || 0), r.sent ? 'ok' : 'err');
+      });
       return;
     }
     if (kind === 'settingsSave') {

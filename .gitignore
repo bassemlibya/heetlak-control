@@ -17,3 +17,6 @@ panel/.dev.vars
 
 backups/
 .secrets_tmp/
+
+qa-accounts*.json
+qa-report*.json

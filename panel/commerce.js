@@ -4,6 +4,8 @@
  */
 'use strict';
 import * as ID from './identity.js';
+import { notifyUserEmail, EMAIL_EVENTS } from './mail.js';
+import { ensurePushSchema, registerDevice, unregisterDevice, sendPushToUser } from './push.js';
 
 const now = () => Date.now();
 const uid = (p) => (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -76,6 +78,7 @@ const ACTIVE = ['pending', 'confirmed', 'preparing', 'out_for_delivery'];
 
 /* ---------- schema (idempotent, additive only) ---------- */
 export async function ensureCommerceSchema(env) {
+  await ensurePushSchema(env);
   const alters = [
     "ALTER TABLE businesses ADD COLUMN eta TEXT NOT NULL DEFAULT '30–45'",
     "ALTER TABLE businesses ADD COLUMN icon TEXT NOT NULL DEFAULT 'store'",
@@ -99,6 +102,8 @@ export async function ensureCommerceSchema(env) {
     'ALTER TABLE products ADD COLUMN low_stock_threshold INTEGER NOT NULL DEFAULT 5',
     'ALTER TABLE customer_orders ADD COLUMN delivery_otp TEXT',
     'ALTER TABLE customer_orders ADD COLUMN delivery_otp_verified INTEGER NOT NULL DEFAULT 0',
+    "ALTER TABLE businesses ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+    'ALTER TABLE businesses ADD COLUMN archived_at INTEGER',
   ];
   for (const sql of alters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
   // Seed default app settings once (idempotent).
@@ -176,6 +181,8 @@ export async function notify(env, userId, type, titleAr, titleEn, bodyAr, bodyEn
     await env.DB.prepare('INSERT INTO notifications (id,user_id,type,title_ar,title_en,body_ar,body_en,order_id,channel,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .bind(uid('nt'), userId, type, titleAr || '', titleEn || titleAr || '', bodyAr || '', bodyEn || bodyAr || '', orderId || null, 'inapp', 'sent', now()).run();
   } catch (e) { console.error('notify err', e && e.message); }
+  // Firebase Cloud Messaging push to the user's registered Android/web devices.
+  try { await sendPushToUser(env, userId, { title: titleAr || titleEn || 'هيتلك', body: bodyAr || bodyEn || '', data: { type: type || 'notification', order_id: orderId || '' } }); } catch (e) {}
 }
 
 /* ---------- catalog ---------- */
@@ -325,6 +332,7 @@ export async function createOrder(request, env, session, body) {
   if (store.owner_user_id) {
     await notify(env, store.owner_user_id, 'new_order', 'طلب جديد', 'New order', `وصلك طلب جديد #${id}.`, `You received a new order #${id}.`, id);
   }
+  await notifyUserEmail(env, U, 'order_created', { orderId: id, storeName: store.name_ar, storeNameEn: store.name_en || store.name_ar, total, items: items.length });
   return { created: await orderFull(env, id) };
 }
 
@@ -382,6 +390,8 @@ export async function adminOrderAction(env, admin, id, action, p) {
   const bodyAr = `طلبك #${id}: ${lab[0]}${reason ? ' — ' + reason : ''}.`;
   const bodyEn = `Your order #${id}: ${lab[1]}${reason ? ' — ' + reason : ''}.`;
   await notify(env, o.user_id, 'order_' + next, lab[0], lab[1], bodyAr, bodyEn, id);
+  const EV = { confirmed: 'order_confirmed', preparing: 'order_preparing', out_for_delivery: 'order_out_for_delivery', delivered: 'order_delivered', cancelled: 'order_cancelled' };
+  if (EV[next]) await notifyUserEmail(env, o.user_id, EV[next], { orderId: id, storeName: o.store_name, total: o.total, reason: next === 'cancelled' ? reason : '' });
   if (next === 'delivered' && o.driver_user_id) {
     await notify(env, o.driver_user_id, 'delivery_completed', 'اكتمل التسليم', 'Delivery completed', `أكملت توصيل الطلب #${id}.`, `You completed delivery of order #${id}.`, id);
   }
@@ -400,6 +410,7 @@ export async function adminAssignDriver(env, admin, id, driverId) {
   await ID.identityAudit(env, 'admin', admin.email, 'order_driver_assigned', 'order', id, o.driver_user_id || null, drv.id, 'commerce');
   await notify(env, o.user_id, 'driver_assigned', 'تم تعيين مندوب', 'Courier assigned', `تم تعيين ${drv.name} لتوصيل طلبك #${id}.`, `${drv.name} was assigned to deliver your order #${id}.`, id);
   await notify(env, drv.id, 'new_delivery', 'مهمة توصيل جديدة', 'New delivery', `تم إسناد الطلب #${id} إليك.`, `Order #${id} was assigned to you.`, id);
+  await notifyUserEmail(env, o.user_id, 'driver_assigned', { orderId: id, storeName: o.store_name, driverName: drv.name, driverPhone: drv.phone });
   return { ok: true, driver: { id: drv.id, name: drv.name, phone: drv.phone } };
 }
 
@@ -413,6 +424,7 @@ export async function adminRefundOrder(env, admin, id) {
     .bind(uid('wt'), o.user_id, 'REF-' + id, 'refund', 'credit', o.total, 'completed', o.payment_method, id, 'Refund for order ' + id, ts, ts).run();
   await ID.identityAudit(env, 'admin', admin.email, 'order_refunded', 'order', id, 'paid', 'refunded', 'commerce');
   await notify(env, o.user_id, 'payment_refunded', 'تم استرداد مبلغ الطلب', 'Order refunded', `أُضيف مبلغ الطلب #${id} إلى محفظتك.`, `The amount of order #${id} was added to your wallet.`, id);
+  await notifyUserEmail(env, o.user_id, 'payment_refunded', { orderId: id, storeName: o.store_name, total: o.total });
   return { ok: true };
 }
 
@@ -423,6 +435,7 @@ export async function adminVerifyPayment(env, admin, id) {
   await env.DB.prepare("UPDATE customer_orders SET payment_status = 'paid', updated_at = ? WHERE id = ?").bind(now(), id).run();
   await ID.identityAudit(env, 'admin', admin.email, 'payment_verified', 'order', id, o.payment_status, 'paid', 'commerce');
   await notify(env, o.user_id, 'payment_confirmed', 'تم تأكيد الدفع', 'Payment confirmed', `تم تأكيد دفع الطلب #${id}.`, `Payment for order #${id} was confirmed.`, id);
+  await notifyUserEmail(env, o.user_id, 'payment_confirmed', { orderId: id, storeName: o.store_name, total: o.total });
   return { ok: true };
 }
 
@@ -435,6 +448,7 @@ export async function adminCancelAndRefund(env, admin, id) {
   await env.DB.prepare("UPDATE customer_orders SET payment_status = 'refunded', updated_at = ? WHERE id = ?").bind(ts, id).run();
   await ID.identityAudit(env, 'admin', admin.email, 'refund_completed', 'order', id, 'refund_pending', 'refunded', 'commerce');
   await notify(env, o.user_id, 'payment_refunded', 'اكتمل استرداد المبلغ', 'Refund completed', `أُضيف مبلغ الطلب #${id} إلى محفظتك.`, `The amount of order #${id} was added to your wallet.`, id);
+  await notifyUserEmail(env, o.user_id, 'payment_refunded', { orderId: id, storeName: o.store_name, total: o.total });
   return { ok: true };
 }
 
@@ -633,7 +647,8 @@ export async function handleCommerceApi(request, env, url, path, method) {
   const isDriverOrders = path === '/api/driver/orders';
   const isMerchantOrders = path === '/api/merchant/orders';
   const isMerchantStore = path === '/api/merchant/store';
-  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc && !isDriverOrders && !isMerchantOrders && !isMerchantStore) return null;
+  const isDevices = path === '/api/devices/register' || path === '/api/devices/unregister';
+  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc && !isDriverOrders && !isMerchantOrders && !isMerchantStore && !isDevices) return null;
 
   if (method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: Object.assign(cors(request), { 'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, idempotency-key', 'access-control-max-age': '86400' }) });
@@ -652,6 +667,20 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const s = stores.find((x) => x.id === id);
     if (!s) return corsJson(request, { error: 'not_found' }, 404);
     return corsJson(request, { store: s, serverTime: now() });
+  }
+
+  if (isDevices) {
+    if (method !== 'POST') return corsJson(request, { error: 'method_not_allowed' }, 405);
+    if (write && !writeOriginOk(request)) return corsJson(request, { error: 'forbidden' }, 403);
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
+    const parsed = await readBody(request);
+    if (parsed.error) return corsJson(request, { error: parsed.error }, 400);
+    const r = path === '/api/devices/register'
+      ? await registerDevice(env, session.userId, parsed.body || {})
+      : await unregisterDevice(env, session.userId, parsed.body || {});
+    if (r.error) return corsJson(request, { error: r.error }, 400);
+    return corsJson(request, r);
   }
 
   if (isDriverLoc) {
@@ -792,7 +821,7 @@ export async function handleCommerceApi(request, env, url, path, method) {
     r.customer = cust || null;
     return ok(r);
   }
-  const oam = path.match(/^\/api\/admin\/orders\/([^/]+)\/(status|assign|refund|verify-payment|complete-refund)$/);
+  const oam = path.match(/^\/api\/admin\/orders\/([^/]+)\/(status|assign|auto-assign|refund|verify-payment|complete-refund)$/);
   if (method === 'POST' && oam) {
     const id = decodeURIComponent(oam[1]);
     const act = oam[2];
@@ -802,12 +831,49 @@ export async function handleCommerceApi(request, env, url, path, method) {
     let r;
     if (act === 'status') r = await adminOrderAction(env, admin, id, str(p.action, 20), p);
     else if (act === 'assign') r = await adminAssignDriver(env, admin, id, p.driver_id);
+    else if (act === 'auto-assign') r = await autoAssignBest(env, admin, id);
     else if (act === 'refund') r = await adminRefundOrder(env, admin, id);
     else if (act === 'verify-payment') r = await adminVerifyPayment(env, admin, id);
     else r = await adminCancelAndRefund(env, admin, id);
     if (r.error) return ok({ error: r.error }, r.error === 'not_found' ? 404 : 400);
     return ok(r);
   }
+
+  /* ---------- SENDOS-style operations endpoints ---------- */
+  if (method === 'GET' && path === '/api/admin/dispatch/board') return ok(await dispatchBoard(env));
+  if (method === 'GET' && path === '/api/admin/dispatch/candidates') {
+    const oid = str(url.searchParams.get('order_id') || '', 60);
+    if (!oid) return ok({ error: 'order_id_required' }, 400);
+    const r = await dispatchCandidates(env, oid);
+    if (r.error) return ok({ error: r.error }, r.error === 'not_found' ? 404 : 400);
+    return ok(r);
+  }
+  if (method === 'GET' && path === '/api/admin/exceptions') {
+    const nowMs = now();
+    const list = await opsExceptions(env, nowMs);
+    return ok({ exceptions: list, generated_at: nowMs });
+  }
+  if (method === 'GET' && path === '/api/admin/drivers/performance') return ok(await driverPerformance(env, url.searchParams.get('days')));
+  /* ---------- Firebase push (FCM) admin ---------- */
+  if (method === 'GET' && path === '/api/admin/devices') {
+    const rows = await env.DB.prepare("SELECT d.token, d.user_id, d.platform, d.app, d.device, d.active, d.created_at, d.updated_at, u.name AS user_name, u.phone AS user_phone FROM device_tokens d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.updated_at DESC LIMIT 200").all();
+    const devices = rows.results || [];
+    const configured = !!(env && env.FIREBASE_SERVICE_ACCOUNT);
+    return ok({ devices, total: devices.length, active: devices.filter((d) => d.active).length, configured });
+  }
+  if (method === 'POST' && path === '/api/admin/push/test') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const target = str(p.user_id, 80);
+    if (!target) return ok({ error: 'user_required' }, 400);
+    const r = await sendPushToUser(env, target, { title: str(p.title, 120) || 'هيتلك', body: str(p.body, 300) || 'إشعار تجريبي', data: { type: 'test', order_id: str(p.order_id, 60) || '' } });
+    if (r.skipped === 'not_configured') return ok({ error: 'push_not_configured' }, 503);
+    await ID.identityAudit(env, 'admin', admin.email, 'push_test_sent', 'user', target, null, JSON.stringify(r), 'push');
+    return ok(r);
+  }
+  if (method === 'GET' && path === '/api/admin/settlements') return ok(await financialSettlements(env, url.searchParams.get('days')));
+  if (method === 'GET' && path === '/api/admin/merchants/ops') return ok(await merchantOps(env, url.searchParams.get('days')));
 
   // Smart dispatch suggestion (nearest available drivers)
   if (method === 'GET' && path === '/api/admin/dispatch/suggest') {
@@ -825,7 +891,7 @@ export async function handleCommerceApi(request, env, url, path, method) {
 
   // Stores (businesses) + products
   if (method === 'GET' && path === '/api/admin/stores') {
-    const rows = await env.DB.prepare('SELECT b.*, (SELECT COUNT(*) FROM products p WHERE p.business_id = b.id) AS products FROM businesses b ORDER BY b.created_at DESC LIMIT 500').all();
+    const rows = await env.DB.prepare('SELECT b.*, (SELECT COUNT(*) FROM products p WHERE p.business_id = b.id) AS products, (SELECT COUNT(*) FROM customer_orders o WHERE o.store_id = b.id) AS orders_count FROM businesses b ORDER BY b.created_at DESC LIMIT 500').all();
     const stores = rows.results || [];
     const owners = await env.DB.prepare("SELECT ur.user_id, ur.role_code, u.name, u.phone FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_code IN ('BUSINESS_OWNER','MERCHANT','DRIVER') AND ur.status = 'active'").all();
     return ok({ stores, owners: owners.results || [] });
@@ -842,10 +908,12 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const r = await ID.createBusiness(env, { type, name_ar, name_en, city: str(p.city, 30) || 'tri', owner_user_id: owner }, admin.email);
     if (r.error) return ok({ error: r.error }, 400);
     const fee = intIn(p.delivery_fee, 0, 1000000);
-    const lat = (p.lat === null || p.lat === undefined || p.lat === '') ? null : (Number.isFinite(+p.lat) ? +p.lat : null);
-    const lng = (p.lng === null || p.lng === undefined || p.lng === '') ? null : (Number.isFinite(+p.lng) ? +p.lng : null);
-    await env.DB.prepare('UPDATE businesses SET eta = ?, icon = ?, delivery_fee = ?, phone = ?, is_open = ?, status = ?, lat = ?, lng = ? WHERE id = ?')
-      .bind(str(p.eta, 20) || '30–45', str(p.icon, 20) || 'store', fee === null ? 0 : fee, str(p.phone, 30), p.is_open ? 0 : 1, 'active', lat, lng, r.id).run();
+    const lat = (p.lat === null || p.lat === undefined || p.lat === '') ? null : (Number.isFinite(+p.lat) && +p.lat >= -90 && +p.lat <= 90 ? +p.lat : null);
+    const lng = (p.lng === null || p.lng === undefined || p.lng === '') ? null : (Number.isFinite(+p.lng) && +p.lng >= -180 && +p.lng <= 180 ? +p.lng : null);
+    const is_open = (p.is_open === 0 || p.is_open === false) ? 0 : 1;
+    await env.DB.prepare('UPDATE businesses SET eta = ?, icon = ?, delivery_fee = ?, phone = ?, is_open = ?, status = ?, lat = ?, lng = ?, description = ? WHERE id = ?')
+      .bind(str(p.eta, 20) || '30–45', str(p.icon, 20) || 'store', fee === null ? 0 : fee, str(p.phone, 30), is_open, 'active', lat, lng, str(p.description, 500), r.id).run();
+    await ID.identityAudit(env, 'admin', admin.email, 'business_created', 'business', r.id, null, JSON.stringify({ type, name_ar, owner_user_id: owner, delivery_fee: fee || 0 }), 'commerce');
     return ok({ ok: true, id: r.id });
   }
   const sm = path.match(/^\/api\/admin\/stores\/([^/]+)$/);
@@ -854,10 +922,15 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const cur = await env.DB.prepare('SELECT * FROM businesses WHERE id = ?').bind(id).first();
     if (!cur) return ok({ error: 'not_found' }, 404);
     if (method === 'DELETE') {
-      await env.DB.prepare("UPDATE businesses SET status = 'suspended' WHERE id = ?").bind(id).run();
-      await env.DB.prepare('UPDATE products SET available = 0, updated_at = ? WHERE business_id = ?').bind(now(), id).run();
-      await ID.identityAudit(env, 'admin', admin.email, 'business_suspended', 'business', id, cur.status, 'suspended', 'commerce');
-      return ok({ ok: true });
+      // Archive is preferred; a hard delete is allowed only for stores with no order history.
+      const used = await env.DB.prepare('SELECT COUNT(*) AS n FROM customer_orders WHERE store_id = ?').bind(id).first();
+      const usedN = Number(used && used.n) || 0;
+      if (usedN > 0) return ok({ error: 'has_orders', orders: usedN }, 409);
+      try { await env.DB.prepare('DELETE FROM products WHERE business_id = ?').bind(id).run(); } catch (e) {}
+      try { await env.DB.prepare('DELETE FROM business_members WHERE business_id = ?').bind(id).run(); } catch (e) {}
+      await env.DB.prepare('DELETE FROM businesses WHERE id = ?').bind(id).run();
+      await ID.identityAudit(env, 'admin', admin.email, 'business_deleted', 'business', id, JSON.stringify({ name_ar: cur.name_ar, status: cur.status }), null, 'commerce');
+      return ok({ ok: true, deleted: true });
     }
     const parsed = await readBody(request);
     if (parsed.error) return ok({ error: parsed.error }, 400);
@@ -866,19 +939,28 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const name_en = p.name_en !== undefined ? str(p.name_en, 80) : cur.name_en;
     const type = p.type !== undefined && ['rest', 'groc', 'phar', 'ret', 'hb'].includes(p.type) ? p.type : cur.type;
     const city = p.city !== undefined ? str(p.city, 30) : cur.city;
-    const status = p.status !== undefined && ['active', 'suspended', 'pending'].includes(p.status) ? p.status : cur.status;
+    const statusIn = p.status !== undefined && ['active', 'suspended', 'pending', 'archived'].includes(p.status) ? p.status : cur.status;
     const eta = p.eta !== undefined ? str(p.eta, 20) : cur.eta;
     const fee = p.delivery_fee !== undefined ? intIn(p.delivery_fee, 0, 1000000) : cur.delivery_fee;
     if (fee === null) return ok({ error: 'bad_fee' }, 400);
-    const is_open = p.is_open !== undefined ? (p.is_open ? 1 : 0) : cur.is_open;
+    const status = statusIn === 'archived' ? 'archived' : statusIn;
+    let is_open = p.is_open !== undefined ? (p.is_open ? 1 : 0) : cur.is_open;
+    if (status === 'archived' || status === 'suspended') is_open = 0;
     const phone = p.phone !== undefined ? str(p.phone, 30) : cur.phone;
-    const lat = p.lat !== undefined ? (p.lat === null || p.lat === '' ? null : (Number.isFinite(+p.lat) ? +p.lat : cur.lat)) : cur.lat;
-    const lng = p.lng !== undefined ? (p.lng === null || p.lng === '' ? null : (Number.isFinite(+p.lng) ? +p.lng : cur.lng)) : cur.lng;
+    const icon = p.icon !== undefined ? (str(p.icon, 20) || cur.icon || 'store') : (cur.icon || 'store');
+    const description = p.description !== undefined ? str(p.description, 500) : (cur.description || '');
+    const lat = p.lat !== undefined ? (p.lat === null || p.lat === '' ? null : (Number.isFinite(+p.lat) && +p.lat >= -90 && +p.lat <= 90 ? +p.lat : cur.lat)) : cur.lat;
+    const lng = p.lng !== undefined ? (p.lng === null || p.lng === '' ? null : (Number.isFinite(+p.lng) && +p.lng >= -180 && +p.lng <= 180 ? +p.lng : cur.lng)) : cur.lng;
     if (name_ar.length < 2) return ok({ error: 'name_required' }, 400);
-    await env.DB.prepare('UPDATE businesses SET type=?, name_ar=?, name_en=?, city=?, status=?, eta=?, delivery_fee=?, is_open=?, phone=?, lat=?, lng=? WHERE id=?')
-      .bind(type, name_ar, name_en, city, status, eta, fee, is_open, phone, lat, lng, id).run();
-    await ID.identityAudit(env, 'admin', admin.email, 'business_updated', 'business', id, JSON.stringify({ status: cur.status, is_open: cur.is_open }), JSON.stringify({ status, is_open }), 'commerce');
-    return ok({ ok: true });
+    const archivedAt = status === 'archived' ? (cur.archived_at || now()) : null;
+    await env.DB.prepare('UPDATE businesses SET type=?, name_ar=?, name_en=?, city=?, status=?, eta=?, delivery_fee=?, is_open=?, phone=?, lat=?, lng=?, icon=?, description=?, archived_at=? WHERE id=?')
+      .bind(type, name_ar, name_en, city, status, eta, fee, is_open, phone, lat, lng, icon, description, archivedAt, id).run();
+    if (status === 'archived' || status === 'suspended') {
+      try { await env.DB.prepare('UPDATE products SET available = 0, updated_at = ? WHERE business_id = ?').bind(now(), id).run(); } catch (e) {}
+    }
+    const act = status === 'archived' && cur.status !== 'archived' ? 'business_archived' : (cur.status === 'archived' && status !== 'archived' ? 'business_restored' : 'business_updated');
+    await ID.identityAudit(env, 'admin', admin.email, act, 'business', id, JSON.stringify({ status: cur.status, is_open: cur.is_open }), JSON.stringify({ status, is_open, name_ar, delivery_fee: fee }), 'commerce');
+    return ok({ ok: true, status });
   }
 
   if (method === 'GET' && path === '/api/admin/products') {
@@ -894,10 +976,13 @@ export async function handleCommerceApi(request, env, url, path, method) {
     if (!bid || name_ar.length < 1 || price === null) return ok({ error: 'bad_request' }, 400);
     const b = await env.DB.prepare('SELECT id FROM businesses WHERE id = ?').bind(bid).first();
     if (!b) return ok({ error: 'store_not_found' }, 404);
+    const stock = (p.stock === null || p.stock === undefined || p.stock === '') ? null : intIn(p.stock, 0, 1000000);
+    if (p.stock !== undefined && p.stock !== null && p.stock !== '' && stock === null) return ok({ error: 'bad_stock' }, 400);
+    const low = intIn(p.low_stock_threshold, 0, 100000);
     const id = uid('pr'), ts = now();
-    await env.DB.prepare('INSERT INTO products (id,business_id,name_ar,name_en,description,price,category,rx,available,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(id, bid, name_ar, str(p.name_en, 120) || name_ar, str(p.description, 300), price, str(p.category, 40), p.rx ? 1 : 0, p.available === 0 ? 0 : 1, intIn(p.sort, 0, 10000) || 0, ts, ts).run();
-    await ID.identityAudit(env, 'admin', admin.email, 'product_created', 'product', id, null, JSON.stringify({ business_id: bid, price }), 'commerce');
+    await env.DB.prepare('INSERT INTO products (id,business_id,name_ar,name_en,description,price,category,rx,available,sort,stock,low_stock_threshold,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, bid, name_ar, str(p.name_en, 120) || name_ar, str(p.description, 500), price, str(p.category, 40), p.rx ? 1 : 0, p.available === 0 ? 0 : 1, intIn(p.sort, 0, 10000) || 0, stock, low === null ? 5 : low, ts, ts).run();
+    await ID.identityAudit(env, 'admin', admin.email, 'product_created', 'product', id, null, JSON.stringify({ business_id: bid, price, stock }), 'commerce');
     return ok({ ok: true, id }, 201);
   }
   const pm = path.match(/^\/api\/admin\/products\/([^/]+)$/);
@@ -906,9 +991,16 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const cur = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
     if (!cur) return ok({ error: 'not_found' }, 404);
     if (method === 'DELETE') {
-      await env.DB.prepare('UPDATE products SET available = 0, updated_at = ? WHERE id = ?').bind(now(), id).run();
-      await ID.identityAudit(env, 'admin', admin.email, 'product_disabled', 'product', id, cur.available, 0, 'commerce');
-      return ok({ ok: true });
+      // Products referenced by past orders are disabled; unused ones are deleted.
+      const used = await env.DB.prepare('SELECT COUNT(*) AS n FROM customer_order_items WHERE product_id = ?').bind(id).first();
+      if (Number(used && used.n) > 0) {
+        await env.DB.prepare('UPDATE products SET available = 0, updated_at = ? WHERE id = ?').bind(now(), id).run();
+        await ID.identityAudit(env, 'admin', admin.email, 'product_disabled', 'product', id, cur.available, 0, 'commerce');
+        return ok({ ok: true, disabled: true });
+      }
+      await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();
+      await ID.identityAudit(env, 'admin', admin.email, 'product_deleted', 'product', id, JSON.stringify({ name_ar: cur.name_ar, price: cur.price }), null, 'commerce');
+      return ok({ ok: true, deleted: true });
     }
     const parsed = await readBody(request);
     if (parsed.error) return ok({ error: parsed.error }, 400);
@@ -919,9 +1011,18 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const available = p.available !== undefined ? (p.available ? 1 : 0) : cur.available;
     const rx = p.rx !== undefined ? (p.rx ? 1 : 0) : cur.rx;
     const sort = p.sort !== undefined ? (intIn(p.sort, 0, 10000) || 0) : cur.sort;
+    const description = p.description !== undefined ? str(p.description, 500) : (cur.description || '');
+    const category = p.category !== undefined ? str(p.category, 40) : (cur.category || '');
+    let stock = cur.stock;
+    if (p.stock !== undefined) {
+      if (p.stock === null || p.stock === '') stock = null;
+      else { stock = intIn(p.stock, 0, 1000000); if (stock === null) return ok({ error: 'bad_stock' }, 400); }
+    }
+    const low = p.low_stock_threshold !== undefined ? intIn(p.low_stock_threshold, 0, 100000) : cur.low_stock_threshold;
     if (name_ar.length < 1 || price === null) return ok({ error: 'bad_request' }, 400);
-    await env.DB.prepare('UPDATE products SET name_ar=?, name_en=?, price=?, available=?, rx=?, sort=?, updated_at=? WHERE id=?').bind(name_ar, name_en, price, available, rx, sort, now(), id).run();
-    await ID.identityAudit(env, 'admin', admin.email, 'product_updated', 'product', id, JSON.stringify({ price: cur.price, available: cur.available }), JSON.stringify({ price, available }), 'commerce');
+    await env.DB.prepare('UPDATE products SET name_ar=?, name_en=?, description=?, category=?, price=?, available=?, rx=?, sort=?, stock=?, low_stock_threshold=?, updated_at=? WHERE id=?')
+      .bind(name_ar, name_en, description, category, price, available, rx, sort, stock, low === null ? 5 : low, now(), id).run();
+    await ID.identityAudit(env, 'admin', admin.email, 'product_updated', 'product', id, JSON.stringify({ price: cur.price, available: cur.available, stock: cur.stock }), JSON.stringify({ price, available, stock }), 'commerce');
     return ok({ ok: true });
   }
 
@@ -943,6 +1044,14 @@ export async function handleCommerceApi(request, env, url, path, method) {
       const allowed = ['cash', 'bank', 'wal'];
       if (!Array.isArray(p.payment_methods) || p.payment_methods.some((x) => !allowed.includes(x))) return ok({ error: 'bad_request' }, 400);
       updates.payment_methods = p.payment_methods;
+    }
+    if (p.email_events !== undefined) {
+      if (!p.email_events || typeof p.email_events !== 'object' || Array.isArray(p.email_events)) return ok({ error: 'bad_request' }, 400);
+      const cur = (await getSettings(env)).email_events || {};
+      const events = {};
+      const srcEvents = (p.email_events.events && typeof p.email_events.events === 'object') ? p.email_events.events : (cur.events || {});
+      for (const k of EMAIL_EVENTS) events[k] = srcEvents[k] !== false;
+      updates.email_events = { enabled: p.email_events.enabled !== false && p.email_events.enabled !== 0, events };
     }
     if (p.cities !== undefined) {
       if (!p.cities || typeof p.cities !== 'object') return ok({ error: 'bad_request' }, 400);
@@ -1049,6 +1158,248 @@ export async function opsAlerts(env) {
   const unassigned = await env.DB.prepare("SELECT id, store_name, status, created_at FROM customer_orders WHERE status IN ('pending','confirmed') AND driver_user_id IS NULL ORDER BY created_at ASC LIMIT 50").all();
   const unresponsive = await env.DB.prepare("SELECT dl.user_id, dl.updated_at, co.id AS order_id FROM driver_locations dl JOIN customer_orders co ON co.driver_user_id = dl.user_id WHERE co.status = 'out_for_delivery' AND dl.updated_at < ?").bind(nowMs - STALE).all();
   return { late_orders: late.results || [], unassigned_orders: unassigned.results || [], unresponsive_drivers: unresponsive.results || [], generated_at: nowMs };
+}
+
+/* ============================================================
+ * SENDOS-STYLE OPERATIONS: dispatch board, exceptions,
+ * courier workload, driver performance, settlements, merchant ops.
+ * Design references: ownfleet (proximity tiers + workload score),
+ * deliveryos (map-first live panels, full delivery lifecycle),
+ * Fleet Command Center (live vehicle state, driver detail),
+ * Enatega/Shita (dispatch queue, rider accounts, wallet earnings).
+ * ============================================================ */
+const OPS_ACTIVE = ['pending', 'confirmed', 'preparing', 'out_for_delivery'];
+const OPS_STALE_MS = 5 * 60 * 1000;
+const OPS_LATE_MS = 30 * 60 * 1000;
+const OPS_UNASSIGNED_MS = 5 * 60 * 1000;
+
+function ageMin(ts, nowMs) { return Math.max(0, Math.round((nowMs - (ts || nowMs)) / 60000)); }
+
+async function opsDrivers(env, nowMs) {
+  const drows = await env.DB.prepare("SELECT u.id, u.name, u.phone, u.haoma_id FROM users u JOIN user_roles r ON r.user_id = u.id WHERE r.role_code = 'DRIVER' AND r.status = 'active' AND u.status = 'active' ORDER BY u.name").all();
+  const locs = await env.DB.prepare('SELECT * FROM driver_locations').all();
+  const locMap = {};
+  for (const l of (locs.results || [])) locMap[l.user_id] = l;
+  const active = await env.DB.prepare("SELECT id, driver_user_id, status, store_name, created_at FROM customer_orders WHERE driver_user_id IS NOT NULL AND status IN ('confirmed','preparing','out_for_delivery') ORDER BY created_at ASC").all();
+  const byDriver = {};
+  for (const o of (active.results || [])) (byDriver[o.driver_user_id] = byDriver[o.driver_user_id] || []).push({ id: o.id, status: o.status, store_name: o.store_name, age_min: ageMin(o.created_at, nowMs) });
+  const dayStart = new Date(nowMs); dayStart.setHours(0, 0, 0, 0);
+  const doneRows = await env.DB.prepare("SELECT driver_user_id, COUNT(*) AS n, COALESCE(SUM(courier_share),0) AS share FROM customer_orders WHERE status = 'delivered' AND driver_user_id IS NOT NULL AND updated_at >= ? GROUP BY driver_user_id").bind(dayStart.getTime()).all();
+  const doneMap = {};
+  for (const r of (doneRows.results || [])) doneMap[r.driver_user_id] = { n: Number(r.n) || 0, share: Number(r.share) || 0 };
+  return (drows.results || []).map((d) => {
+    const l = locMap[d.id];
+    const online = !!l && (nowMs - (l.updated_at || 0) <= OPS_STALE_MS);
+    const orders = byDriver[d.id] || [];
+    const onDelivery = orders.some((o) => o.status === 'out_for_delivery');
+    const dstat = onDelivery ? 'en_route_to_customer' : (orders.length ? 'assigned' : (online ? 'available' : 'offline'));
+    const done = doneMap[d.id] || { n: 0, share: 0 };
+    return {
+      id: d.id, name: d.name, phone: d.phone || '', haoma_id: d.haoma_id,
+      online, status: dstat, availability: online ? (orders.length ? 'busy' : 'available') : 'offline',
+      lat: l ? l.lat : null, lng: l ? l.lng : null, last_update: l ? l.updated_at : null,
+      speed: l ? l.speed : null, heading: l ? l.heading : null, accuracy: l ? l.accuracy : null,
+      workload: orders.length, active_orders: orders, delivered_today: done.n, share_today: done.share,
+    };
+  });
+}
+
+async function opsExceptions(env, nowMs, driversIn) {
+  const out = [];
+  const orders = await env.DB.prepare("SELECT id, store_name, store_id, status, payment_method, payment_status, driver_user_id, driver_name, created_at, updated_at, total FROM customer_orders WHERE status NOT IN ('cancelled') ORDER BY created_at DESC LIMIT 1000").all();
+  const drivers = driversIn || await opsDrivers(env, nowMs);
+  const dmap = Object.fromEntries(drivers.map((d) => [d.id, d]));
+  for (const o of (orders.results || [])) {
+    const age = ageMin(o.created_at, nowMs);
+    if (OPS_ACTIVE.includes(o.status)) {
+      if (nowMs - o.created_at > OPS_LATE_MS) out.push({ kind: 'late_order', severity: age > 60 ? 'critical' : 'warn', order_id: o.id, store_name: o.store_name, status: o.status, age_min: age, ts: o.created_at });
+      if ((o.status === 'confirmed' || o.status === 'preparing' || o.status === 'pending') && !o.driver_user_id && nowMs - o.created_at > OPS_UNASSIGNED_MS) out.push({ kind: 'unassigned_order', severity: 'warn', order_id: o.id, store_name: o.store_name, status: o.status, age_min: age, ts: o.created_at });
+      if (o.driver_user_id) {
+        const d = dmap[o.driver_user_id];
+        if (o.status === 'out_for_delivery' && (!d || !d.online)) out.push({ kind: 'stale_driver', severity: 'warn', order_id: o.id, driver_id: o.driver_user_id, driver_name: o.driver_name || (d && d.name) || '', store_name: o.store_name, age_min: age, ts: o.created_at });
+      }
+    }
+    if ((o.payment_status === 'pending_review' || o.payment_status === 'pending') && o.payment_method === 'bank' && nowMs - o.created_at > 60 * 60 * 1000) out.push({ kind: 'payment_review', severity: 'warn', order_id: o.id, store_name: o.store_name, total: o.total, age_min: age, ts: o.created_at });
+    if (o.payment_status === 'refund_pending') out.push({ kind: 'refund_pending', severity: 'info', order_id: o.id, store_name: o.store_name, total: o.total, age_min: age, ts: o.updated_at || o.created_at });
+  }
+  const rank = { critical: 0, warn: 1, info: 2 };
+  out.sort((a, b) => (rank[a.severity] - rank[b.severity]) || (b.age_min - a.age_min));
+  return out.slice(0, 100);
+}
+
+export async function dispatchBoard(env) {
+  const nowMs = now();
+  const drivers = await opsDrivers(env, nowMs);
+  const orows = await env.DB.prepare("SELECT o.*, u.phone AS customer_phone, b.lat AS store_lat, b.lng AS store_lng, b.type AS biz_type FROM customer_orders o LEFT JOIN users u ON u.id = o.user_id LEFT JOIN businesses b ON b.id = o.store_id WHERE o.status IN ('pending','confirmed','preparing','out_for_delivery') ORDER BY o.created_at ASC LIMIT 200").all();
+  const orders = (orows.results || []).map((o) => {
+    const d = o.driver_user_id ? drivers.find((x) => x.id === o.driver_user_id) : null;
+    const age = ageMin(o.created_at, nowMs);
+    return {
+      id: o.id, status: o.status, created_at: o.created_at, updated_at: o.updated_at, age_min: age, late: nowMs - o.created_at > OPS_LATE_MS,
+      store_id: o.store_id, store_name: o.store_name || '', store_type: o.store_type || o.biz_type || '', store_lat: o.store_lat, store_lng: o.store_lng,
+      customer_phone: o.customer_phone || '', address: o.address_text || '', city: o.city || '', total: o.total, payment_method: o.payment_method, payment_status: o.payment_status,
+      driver_id: o.driver_user_id || null, driver_name: o.driver_name || (d && d.name) || '', driver_phone: o.driver_phone || (d && d.phone) || '',
+      driver_online: d ? d.online : null, driver_lat: d ? d.lat : null, driver_lng: d ? d.lng : null,
+      customer_lat: o.delivery_lat, customer_lng: o.delivery_lng,
+    };
+  });
+  const exceptions = await opsExceptions(env, nowMs, drivers);
+  const dayStart = new Date(nowMs); dayStart.setHours(0, 0, 0, 0);
+  const today = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS gmv FROM customer_orders WHERE created_at >= ?").bind(dayStart.getTime()).first();
+  const delivToday = await env.DB.prepare("SELECT COUNT(*) AS n FROM customer_orders WHERE status = 'delivered' AND updated_at >= ?").bind(dayStart.getTime()).first();
+  const deliv7 = await env.DB.prepare("SELECT AVG(updated_at - created_at) AS avg_ms, COUNT(*) AS n FROM customer_orders WHERE status = 'delivered' AND updated_at >= ?").bind(nowMs - 7 * 24 * 3600 * 1000).first();
+  return {
+    serverTime: nowMs,
+    overview: {
+      active_orders: orders.length,
+      unassigned: orders.filter((o) => !o.driver_id).length,
+      late_orders: orders.filter((o) => o.late).length,
+      drivers_total: drivers.length,
+      drivers_online: drivers.filter((d) => d.online).length,
+      drivers_available: drivers.filter((d) => d.online && d.workload === 0).length,
+      drivers_busy: drivers.filter((d) => d.online && d.workload > 0).length,
+      orders_today: Number(today && today.n) || 0,
+      gmv_today: Number(today && today.gmv) || 0,
+      delivered_today: Number(delivToday && delivToday.n) || 0,
+      avg_delivery_min_7d: deliv7 && deliv7.avg_ms ? Math.round(Number(deliv7.avg_ms) / 60000) : null,
+      exceptions: exceptions.length,
+    },
+    drivers,
+    orders,
+    exceptions,
+  };
+}
+
+export async function dispatchCandidates(env, orderId) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(orderId).first();
+  if (!o) return { error: 'not_found' };
+  if (!OPS_ACTIVE.includes(o.status) || o.status === 'pending') return { error: 'assign_not_allowed' };
+  const nowMs = now();
+  const drivers = await opsDrivers(env, nowMs);
+  const b = await env.DB.prepare('SELECT lat, lng FROM businesses WHERE id = ?').bind(o.store_id).first();
+  const refLat = (b && b.lat != null) ? Number(b.lat) : (o.delivery_lat != null ? Number(o.delivery_lat) : null);
+  const refLng = (b && b.lng != null) ? Number(b.lng) : (o.delivery_lng != null ? Number(o.delivery_lng) : null);
+  const cands = drivers.map((d) => {
+    const dist = (d.lat != null && refLat != null) ? Math.round(haversine(Number(d.lat), Number(d.lng), refLat, refLng)) : null;
+    // Ownfleet-style: proximity tier first, then workload fairness.
+    const tier = dist == null ? 3 : (dist <= 1000 ? 0 : (dist <= 3000 ? 1 : 2));
+    const score = (tier * 1e7) + (d.workload * 1e4) + (dist == null ? 5e4 : dist) + (d.online ? 0 : 1e6) + (d.id === o.driver_user_id ? -1 : 0);
+    return { id: d.id, name: d.name, phone: d.phone, online: d.online, availability: d.availability, workload: d.workload, distance_m: dist, tier, score, current: d.id === o.driver_user_id, active_orders: d.active_orders.map((x) => x.id) };
+  });
+  cands.sort((a, b2) => a.score - b2.score);
+  return { order_id: orderId, store_id: o.store_id, has_ref: refLat != null, candidates: cands.slice(0, 8) };
+}
+
+export async function autoAssignBest(env, admin, orderId) {
+  const cands = await dispatchCandidates(env, orderId);
+  if (cands.error) return cands;
+  const list = cands.candidates || [];
+  if (!list.length) return { error: 'no_drivers' };
+  // Prefer an online, free courier in the nearest tier; fall back to the best scored candidate.
+  const best = list.find((c) => c.online && c.workload === 0) || list.find((c) => c.online) || list[0];
+  const r = await adminAssignDriver(env, admin, orderId, best.id);
+  if (r.error) return r;
+  await ID.identityAudit(env, 'admin', admin.email, 'order_auto_assigned', 'order', orderId, null, JSON.stringify({ driver_id: best.id, distance_m: best.distance_m, workload: best.workload }), 'dispatch');
+  return { ok: true, driver: r.driver, reason: { distance_m: best.distance_m, workload: best.workload, online: best.online, tier: best.tier, alternatives: list.slice(1, 4).map((c) => ({ id: c.id, name: c.name, distance_m: c.distance_m, workload: c.workload })) } };
+}
+
+export async function driverPerformance(env, daysIn) {
+  const days = [1, 7, 14, 30, 90].includes(+daysIn) ? +daysIn : 7;
+  const nowMs = now();
+  const cutoff = nowMs - days * 24 * 3600 * 1000;
+  const drivers = await opsDrivers(env, nowMs);
+  const s = await getSettings(env);
+  const onTimeLimit = (Number(s.trust && s.trust.delayMin) || 60) * 60000;
+  const rows = await env.DB.prepare("SELECT id, driver_user_id, status, delivery_fee, courier_share, total, payment_method, created_at, updated_at, cancelled_at FROM customer_orders WHERE created_at >= ? AND driver_user_id IS NOT NULL LIMIT 5000").bind(cutoff).all();
+  const acc = {};
+  for (const d of drivers) acc[d.id] = { id: d.id, name: d.name, phone: d.phone, online: d.online, availability: d.availability, workload: d.workload, active_orders: d.active_orders, delivered: 0, on_time: 0, cancelled: 0, active_total: 0, payout: 0, delivery_fees: 0, cod_collected: 0, total_min: 0, timed: 0 };
+  for (const o of (rows.results || [])) {
+    const a = acc[o.driver_user_id]; if (!a) continue;
+    if (o.status === 'delivered') {
+      a.delivered++;
+      const dur = (o.updated_at || 0) - (o.created_at || 0);
+      if (dur > 0) { a.total_min += dur / 60000; a.timed++; if (dur <= onTimeLimit) a.on_time++; }
+      a.payout += Number(o.courier_share) || 0;
+      a.delivery_fees += Number(o.delivery_fee) || 0;
+      if (o.payment_method === 'cash') a.cod_collected += Number(o.total) || 0;
+    } else if (o.status === 'cancelled') { a.cancelled++; }
+    else if (OPS_ACTIVE.includes(o.status)) { a.active_total++; }
+  }
+  const out = Object.values(acc).map((a) => ({
+    ...a,
+    avg_minutes: a.timed ? Math.round(a.total_min / a.timed) : null,
+    on_time_pct: a.delivered ? Math.round((a.on_time / a.delivered) * 100) : null,
+    cancel_pct: (a.delivered + a.cancelled) ? Math.round((a.cancelled / (a.delivered + a.cancelled)) * 100) : 0,
+  }));
+  out.sort((x, y) => (y.delivered - x.delivered) || (x.workload - y.workload));
+  return { days, generated_at: nowMs, drivers: out, totals: { drivers: out.length, online: out.filter((x) => x.online).length, delivered: out.reduce((t, x) => t + x.delivered, 0), payout: out.reduce((t, x) => t + x.payout, 0), active: out.reduce((t, x) => t + x.active_total, 0) } };
+}
+
+export async function financialSettlements(env, daysIn) {
+  const days = [1, 7, 14, 30, 90].includes(+daysIn) ? +daysIn : 7;
+  const nowMs = now();
+  const cutoff = nowMs - days * 24 * 3600 * 1000;
+  const rows = await env.DB.prepare("SELECT id, store_id, store_name, user_id, status, payment_method, payment_status, subtotal, delivery_fee, service_fee, discount, total, commission, courier_share, driver_user_id, driver_name, created_at, updated_at FROM customer_orders WHERE created_at >= ? LIMIT 5000").bind(cutoff).all();
+  const merchants = {}, couriers = {};
+  const totals = { gmv: 0, orders: 0, delivered: 0, cancelled: 0, commission: 0, service_fees: 0, delivery_fees: 0, courier_payout: 0, merchant_payout: 0, platform_net: 0, refunded: 0, pending_review: 0, pending_review_count: 0, cod_collected: 0, prepaid_collected: 0 };
+  for (const o of (rows.results || [])) {
+    if (o.status === 'cancelled') { totals.cancelled++; continue; }
+    totals.orders++;
+    if (o.payment_status === 'pending_review' || o.payment_status === 'pending') { totals.pending_review += Number(o.total) || 0; totals.pending_review_count++; }
+    if (o.payment_status === 'refunded' || o.payment_status === 'refund_pending') totals.refunded += Number(o.total) || 0;
+    if (o.status !== 'delivered') continue;
+    totals.delivered++;
+    const sub = Number(o.subtotal) || 0, fee = Number(o.delivery_fee) || 0, svc = Number(o.service_fee) || 0, disc = Number(o.discount) || 0;
+    const comm = Number(o.commission) || 0, share = Number(o.courier_share) || 0;
+    totals.gmv += Number(o.total) || 0; totals.commission += comm; totals.service_fees += svc; totals.delivery_fees += fee; totals.courier_payout += share;
+    totals.merchant_payout += Math.max(0, sub - comm);
+    totals.platform_net += comm + svc + Math.max(0, fee - share) - disc;
+    if (o.payment_method === 'cash') totals.cod_collected += Number(o.total) || 0; else totals.prepaid_collected += Number(o.total) || 0;
+    const m = merchants[o.store_id] = merchants[o.store_id] || { store_id: o.store_id, store_name: o.store_name || '', orders: 0, gross: 0, commission: 0, net_payout: 0, delivery_fees: 0 };
+    m.orders++; m.gross += sub; m.commission += comm; m.net_payout += Math.max(0, sub - comm);
+    if (o.driver_user_id) {
+      const c = couriers[o.driver_user_id] = couriers[o.driver_user_id] || { driver_id: o.driver_user_id, driver_name: o.driver_name || '', deliveries: 0, delivery_fees: 0, payout: 0, cod_collected: 0, net_payout: 0 };
+      c.deliveries++; c.delivery_fees += fee; c.payout += share;
+      if (o.payment_method === 'cash') c.cod_collected += Number(o.total) || 0;
+    }
+  }
+  for (const c of Object.values(couriers)) c.net_payout = c.payout - c.cod_collected;
+  return {
+    days, generated_at: nowMs, currency: 'LYD', basis: 'milli-LYD (1000 = 1 LYD)',
+    totals, merchants: Object.values(merchants).sort((a, b) => b.gross - a.gross), couriers: Object.values(couriers).sort((a, b) => b.payout - a.payout),
+  };
+}
+
+export async function merchantOps(env, daysIn) {
+  const days = [1, 7, 14, 30, 90].includes(+daysIn) ? +daysIn : 7;
+  const nowMs = now();
+  const cutoff = nowMs - days * 24 * 3600 * 1000;
+  const srows = await env.DB.prepare("SELECT id, type, name_ar, name_en, city, status, is_open, delivery_fee, lat, lng, phone, eta FROM businesses ORDER BY created_at DESC LIMIT 500").all();
+  const orows = await env.DB.prepare("SELECT id, store_id, store_name, status, payment_status, subtotal, total, commission, rejection_reason, cancel_reason, created_at, updated_at FROM customer_orders WHERE created_at >= ? LIMIT 5000").bind(cutoff).all();
+  const evs = await env.DB.prepare("SELECT e.order_id, e.status, e.ts FROM customer_order_events e WHERE e.ts >= ? ORDER BY e.ts ASC").bind(cutoff).all();
+  const firstEv = {};
+  for (const e of (evs.results || [])) { const k = e.order_id + ':' + e.status; if (!(k in firstEv)) firstEv[k] = e.ts; }
+  const map = {};
+  for (const b of (srows.results || [])) map[b.id] = { id: b.id, type: b.type, name_ar: b.name_ar, name_en: b.name_en || b.name_ar, city: b.city || '', status: b.status, is_open: b.is_open ? 1 : 0, delivery_fee: b.delivery_fee || 0, has_coords: b.lat != null && b.lng != null, phone: b.phone || '', eta: b.eta || '', active: 0, orders: 0, delivered: 0, cancelled: 0, rejected: 0, revenue: 0, commission: 0, prep_min_total: 0, prep_n: 0, accept_min_total: 0, accept_n: 0 };
+  for (const o of (orows.results || [])) {
+    const m = map[o.store_id]; if (!m) continue;
+    m.orders++;
+    if (OPS_ACTIVE.includes(o.status)) m.active++;
+    if (o.status === 'cancelled') { m.cancelled++; if (o.rejection_reason) m.rejected++; }
+    if (o.status === 'delivered') { m.delivered++; m.revenue += Number(o.total) || 0; m.commission += Number(o.commission) || 0; }
+    const conf = firstEv[o.id + ':confirmed'];
+    if (conf && conf > o.created_at) { m.accept_min_total += (conf - o.created_at) / 60000; m.accept_n++; }
+    const prep = firstEv[o.id + ':preparing'];
+    if (prep && conf && prep >= conf) { m.prep_min_total += (prep - conf) / 60000; m.prep_n++; }
+  }
+  const out = Object.values(map).map((m) => ({
+    ...m,
+    avg_accept_min: m.accept_n ? Math.round(m.accept_min_total / m.accept_n * 10) / 10 : null,
+    avg_prep_min: m.prep_n ? Math.round(m.prep_min_total / m.prep_n * 10) / 10 : null,
+    cancel_pct: m.orders ? Math.round((m.cancelled / m.orders) * 100) : 0,
+  }));
+  out.sort((a, b) => (b.active - a.active) || (b.revenue - a.revenue));
+  return { days, generated_at: nowMs, stores: out, totals: { stores: out.length, active_stores: out.filter((x) => x.status === 'active').length, open_now: out.filter((x) => x.status === 'active' && x.is_open).length, missing_coords: out.filter((x) => !x.has_coords).length, active_orders: out.reduce((t, x) => t + x.active, 0), revenue: out.reduce((t, x) => t + x.revenue, 0) } };
 }
 
 export default { ensureCommerceSchema };

@@ -95,3 +95,30 @@ npx wrangler dev --port 8787
 - SMS: Resala (`RESALA_API_KEY` with admin/own scope). Requires a token with send permission.
 - Mailboxes managed via `#/mail` (add/toggle/delete) stored in workspace JSON.
 - Audit: all comm actions recorded in the trust audit hash-chain.
+
+## Email events (Resend)
+
+- `mail.js` sends bilingual (Arabic/English) customer emails through Resend (`RESEND_API_KEY`, optional `RESEND_FROM`, default `noreply@haoma.ly`).
+- Events: `welcome`, `order_created`, `order_confirmed`, `order_preparing`, `order_out_for_delivery`, `order_delivered`, `order_cancelled`, `driver_assigned`, `payment_confirmed`, `payment_refunded`.
+- Emails go to the customer's saved address only. If the customer has no email, or Resend is not configured, the order flow continues normally.
+- Toggle via `PUT /api/admin/settings` with `email_events: { enabled: true, events: { order_created: false, ... } }`. All events are on by default.
+
+## Live operations (SendOS-style)
+
+Reference study only (no code copied; licenses differ, see project notes). Built on the existing Worker + D1, no backend replacement.
+
+- `#/dispatch` — map-first Dispatch Center: live map (couriers, stores, orders, selected route), KPI strip, exception chips, dispatch queue with lifecycle actions, auto-assign, ranked manual candidates, courier capacity rail. Polls every 5s.
+- `#/performance` — courier performance: availability, current load, delivered, on-time %, avg delivery time, cancel %, payouts, COD collected (1/7/14/30 days).
+- `#/settlements` — financial settlements from delivered orders: merchant payouts, courier payouts (share, COD collected, net), platform net, pending review, refunds.
+- `#/merchants` — merchant operations: open state, coordinates gap, active orders, delivered revenue, cancel/reject rate, avg acceptance and preparation minutes.
+
+Endpoints (all require admin session `hc_sid`):
+- `GET /api/admin/dispatch/board`
+- `GET /api/admin/dispatch/candidates?order_id=`
+- `POST /api/admin/orders/:id/auto-assign` (proximity tier + workload fairness; falls back to least loaded online courier)
+- `GET /api/admin/exceptions`
+- `GET /api/admin/drivers/performance?days=`
+- `GET /api/admin/settlements?days=`
+- `GET /api/admin/merchants/ops?days=`
+
+Auto-assign logs `order_auto_assigned` in the identity audit log and uses the existing assignment flow (notifications + email).

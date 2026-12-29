@@ -276,6 +276,13 @@ const ERR = {
   db_not_bound: ['قاعدة البيانات غير مربوطة.', 'Database is not bound.'],
   server_error: ['خطأ في الخادم. حاول مرة أخرى.', 'Server error. Try again.'],
   not_ready: ['اللوحة غير مهيأة.', 'Panel is not ready.'],
+  has_orders: ['هذا المتجر له طلبات سابقة. استخدم الأرشفة بدل الحذف.', 'This store has past orders. Use archive instead of delete.'],
+  bad_stock: ['كمية المخزون غير صالحة.', 'Stock value is not valid.'],
+  bad_fee: ['رسم التوصيل غير صالح.', 'Delivery fee is not valid.'],
+  push_not_configured: ['إشعارات Firebase غير مهيأة على الخادم.', 'Firebase push is not configured on the server.'],
+  no_drivers: ['لا يوجد مندوبون متاحون.', 'No couriers available.'],
+  bad_token: ['رمز الجهاز غير صالح.', 'Device token is not valid.'],
+  user_required: ['اختر مستخدماً.', 'Select a user.'],
 };
 function errText(e) {
   const k = (e && e.code) || '';

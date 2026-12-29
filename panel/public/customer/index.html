@@ -941,5 +941,28 @@ window.heetlak={screen:()=>S.s.n,back(){
   setTimeout(()=>{ if(S.role==='k') start(); }, 4000);
 })();
 </script>
+<script>
+/* Firebase Cloud Messaging: register this device for push through the Capacitor PushNotifications plugin. */
+(function () {
+  var C = window.Capacitor;
+  if (!C || typeof C.isNativePlatform !== 'function' || !C.isNativePlatform()) return;
+  var P = (C.Plugins || {}).PushNotifications;
+  if (!P || !P.requestPermissions) return;
+  var last = '';
+  function send(token) {
+    if (!token || token === last) return;
+    last = token;
+    fetch(API_BASE + '/api/devices/register', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: token, platform: 'android', app: 'heetlak' }) }).catch(function () {});
+  }
+  (function init() {
+    P.requestPermissions().then(function (perm) {
+      if (perm && perm.receive && perm.receive !== 'granted') return;
+      P.addListener('registration', function (t) { send(t && t.value); });
+      P.addListener('registrationError', function () {});
+      return P.register();
+    }).catch(function () {});
+  })();
+})();
+</script>
 </body>
 </html>

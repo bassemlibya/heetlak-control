@@ -2,6 +2,7 @@ import { COMM_ACTIONS, ensureComm, publicVersion, publicNotifications } from './
 import * as ID from './identity.js';
 import * as AC from './account.js';
 import * as CO from './commerce.js';
+import * as QA from './qa.js';
 
 /* HEETLAK CONTROL — standalone admin web app (Cloudflare Worker + D1).
  * Serves the panel SPA (env.ASSETS) and a JSON API under /api/.
@@ -194,6 +195,7 @@ async function ensureSchema(env) {
   try { await ID.ensureIdentitySchema(env); } catch (e) { console.error('identity schema err', e && e.message); }
   try { await AC.ensureAccountSchema(env); } catch (e) { console.error('account schema err', e && e.message); }
   try { await CO.ensureCommerceSchema(env); } catch (e) { console.error('commerce schema err', e && e.message); }
+  try { await QA.ensureQaSchema(env); } catch (e) { console.error('qa schema err', e && e.message); }
   schemaReady = true;
 }
 async function countAdmins(env) {
@@ -649,9 +651,9 @@ async function handleApi(request, env) {
     const parsed = await readBody(request);
     if (parsed.error) return json({ error: parsed.error }, parsed.error === 'too_large' ? 413 : 400);
     const p = parsed.body || {};
-    const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    const phone = typeof p.phone === 'string' && p.phone.trim() ? p.phone.trim() : (typeof p.email === 'string' ? p.email.trim() : '');
     const password = typeof p.password === 'string' ? p.password : '';
-    const tkey = 'login:' + phone;
+    const tkey = 'login:' + phone.toLowerCase();
     const tc = await ID.throttleCheck(env, tkey);
     if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     const r = await ID.login(env, phone, password);
@@ -664,6 +666,34 @@ async function handleApi(request, env) {
     const activeRole = roles.includes('SYSTEM_OWNER') ? 'SYSTEM_OWNER' : roles.find((x) => x !== 'CUSTOMER') || 'CUSTOMER';
     const token = await ID.createSession(env, request, r.user.id, activeRole);
     return json({ ok: true, user: { id: r.user.id, haomaId: r.user.haoma_id, phone: r.user.phone, name: r.user.name } }, 200, { 'set-cookie': ID.makeSessionCookie(request, token, 30*24*60*60, 'hi_sid', 'None'), 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  // Public: password recovery (email code via Resend; only a code hash is stored)
+  if (method === 'POST' && path === '/api/auth/forgot-password') {
+    const parsed = await readBody(request);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const email = typeof p.email === 'string' ? p.email.trim().toLowerCase() : '';
+    const tc = await ID.throttleCheck(env, 'forgot:' + email);
+    if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    await ID.throttleFail(env, 'forgot:' + email, 5, 15 * 60 * 1000);
+    const r = await ID.forgotPassword(env, email);
+    if (r && r.error) return json({ error: r.error }, r.error === 'too_many_requests' ? 429 : 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json({ ok: true }, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  if (method === 'POST' && path === '/api/auth/reset-password') {
+    const parsed = await readBody(request);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const email = typeof p.email === 'string' ? p.email.trim().toLowerCase() : '';
+    const tc = await ID.throttleCheck(env, 'reset:' + email);
+    if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    const r = await ID.resetPassword(env, p);
+    if (r && r.error) {
+      await ID.throttleFail(env, 'reset:' + email, 5, 15 * 60 * 1000);
+      return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    }
+    await ID.throttleClear(env, 'reset:' + email);
+    return json({ ok: true }, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: send OTP
   if (method === 'POST' && path === '/api/auth/send-otp') {
@@ -965,6 +995,17 @@ async function handleApi(request, env) {
     const admin = hasAdmin ? await getAdmin(request, env) : null;
     return json({ hasAdmin, authed: !!admin, admin });
   }
+  if (method === 'GET' && path === '/api/admin/qa/accounts') {
+    const qaAdm = await getAdmin(request, env);
+    if (!qaAdm) return json({ error: 'unauthorized' }, 401);
+    if (env.QA_MODE !== '1') return json({ error: 'qa_disabled', detail: 'QA_MODE is not set to 1 on this Worker' }, 403);
+    const qk = env.QA_PROVISION_KEY ? String(env.QA_PROVISION_KEY) : '';
+    if (qk.length < 16) return json({ error: 'qa_key_missing', detail: 'QA_PROVISION_KEY (16+ chars) is not set' }, 403);
+    if (!safeEq(request.headers.get('x-qa-key') || '', qk)) return json({ error: 'forbidden' }, 403);
+    const qh = new URL(request.url).hostname.toLowerCase();
+    if ((env.ENVIRONMENT === 'production' || qh === 'haoma.ly' || qh.endsWith('.haoma.ly')) && env.QA_ALLOW_PRODUCTION !== '1') return json({ error: 'qa_production_blocked', detail: 'This looks like production. Set QA_ALLOW_PRODUCTION=1 only after explicit approval.' }, 403);
+    return json(await QA.listQaAccounts(env));
+  }
 
   if (method === 'POST') {
     if (!originOk(request)) return json({ error: 'forbidden' }, 403);
@@ -1055,6 +1096,32 @@ async function handleApi(request, env) {
       if (res.error) return json({ error: res.error, ...(res.extra || {}) }, 400);
       await saveWs(env, ws.state, ws.version);
       return json({ ok: true, ...(res.extra || {}), ...panelPayload(ws.state, admin) });
+    }
+
+    /* ---------- QA provisioning (test environment only; see panel/qa.js) ---------- */
+    if (path.startsWith('/api/admin/qa/')) {
+      if (method === 'POST' && !originOk(request)) return json({ error: 'forbidden' }, 403);
+      if (env.QA_MODE !== '1') return json({ error: 'qa_disabled', detail: 'QA_MODE is not set to 1 on this Worker' }, 403);
+      const key = env.QA_PROVISION_KEY ? String(env.QA_PROVISION_KEY) : '';
+      if (key.length < 16) return json({ error: 'qa_key_missing', detail: 'QA_PROVISION_KEY (16+ chars) is not set' }, 403);
+      if (!safeEq(request.headers.get('x-qa-key') || '', key)) return json({ error: 'forbidden' }, 403);
+      const host = new URL(request.url).hostname.toLowerCase();
+      const looksProd = env.ENVIRONMENT === 'production' || host === 'haoma.ly' || host.endsWith('.haoma.ly');
+      if (looksProd && env.QA_ALLOW_PRODUCTION !== '1') return json({ error: 'qa_production_blocked', detail: 'This looks like production. Set QA_ALLOW_PRODUCTION=1 only after explicit approval.' }, 403);
+      if (path === '/api/admin/qa/accounts' && method === 'GET') return json(await QA.listQaAccounts(env));
+      if (method === 'POST' && path === '/api/admin/qa/provision') {
+        const parsed = await readBody(request);
+        if (parsed.error) return json({ error: parsed.error }, 400);
+        const r = await QA.provisionAccounts(env, admin, parsed.body || {});
+        if (r && r.error) return json({ error: r.error }, 400);
+        return json(r);
+      }
+      if (method === 'POST' && path === '/api/admin/qa/selftest') {
+        const parsed = await readBody(request);
+        if (parsed.error) return json({ error: parsed.error }, 400);
+        return json(await QA.qaSelfTest(env, admin, parsed.body || {}));
+      }
+      return json({ error: 'not_found' }, 404);
     }
 
     if (path === '/api/email') {
