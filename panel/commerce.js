@@ -95,8 +95,28 @@ export async function ensureCommerceSchema(env) {
     'ALTER TABLE customer_orders ADD COLUMN delivery_lat REAL',
     'ALTER TABLE customer_orders ADD COLUMN delivery_lng REAL',
     'ALTER TABLE customer_orders ADD COLUMN group_id TEXT',
+    'ALTER TABLE products ADD COLUMN stock INTEGER',
+    'ALTER TABLE products ADD COLUMN low_stock_threshold INTEGER NOT NULL DEFAULT 5',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_otp TEXT',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_otp_verified INTEGER NOT NULL DEFAULT 0',
   ];
   for (const sql of alters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
+  // Seed default app settings once (idempotent).
+  try {
+    const cc = await env.DB.prepare('SELECT COUNT(*) AS n FROM app_settings').first();
+    if (!cc || !cc.n) {
+      const defaults = [
+        ['service_fee', 1000],
+        ['commission_pct', 10],
+        ['courier_share_pct', 80],
+        ['payment_methods', ['cash', 'bank', 'wal']],
+        ['cities', { tri: { ar: 'طرابلس', en: 'Tripoli', on: 1, base: 3000, km: 700 }, ben: { ar: 'بنغازي', en: 'Benghazi', on: 1, base: 3500, km: 800 }, mis: { ar: 'مصراتة', en: 'Misrata', on: 1, base: 3000, km: 700 }, zaw: { ar: 'الزاوية', en: 'Zawiya', on: 1, base: 3000, km: 700 }, sab: { ar: 'سبها', en: 'Sabha', on: 1, base: 4000, km: 900 } }],
+      ];
+      for (const [k, v] of defaults) {
+        await env.DB.prepare('INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind(k, JSON.stringify(v), now()).run();
+      }
+    }
+  } catch (e) {}
   await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS products (
       id TEXT PRIMARY KEY, business_id TEXT NOT NULL, name_ar TEXT NOT NULL, name_en TEXT,
@@ -202,6 +222,7 @@ async function priceCart(env, storeId, itemsIn) {
     if (!pid || qty === null) return { error: 'bad_item' };
     const p = byId[pid];
     if (!p || p.business_id !== store.id || !p.available) return { error: 'product_unavailable', product_id: pid };
+    if (p.stock != null && p.stock < qty) return { error: 'insufficient_stock', product_id: pid };
     merged[pid] = (merged[pid] || 0) + qty;
   }
   const items = Object.entries(merged).map(([pid, qty]) => {
@@ -293,6 +314,10 @@ export async function createOrder(request, env, session, body) {
   for (const i of items) {
     await env.DB.prepare('INSERT INTO customer_order_items (id,order_id,product_id,name_ar,name_en,qty,unit_price) VALUES (?,?,?,?,?,?,?)').bind(uid('oi'), id, i.product_id, i.name_ar, i.name_en, i.qty, i.unit_price).run();
   }
+  // Decrement stock for tracked products (null stock = unlimited).
+  for (const i of items) {
+    await env.DB.prepare('UPDATE products SET stock = stock - ?, updated_at = ? WHERE id = ? AND stock IS NOT NULL').bind(i.qty, ts, i.product_id).run();
+  }
   await addEvent(env, id, 'pending', 'order_created');
   if (idem) { try { await env.DB.prepare('INSERT OR IGNORE INTO idempotency_keys (user_id,key,order_id,created_at) VALUES (?,?,?,?)').bind(U, idem, id, ts).run(); } catch (e) {} }
   await ID.identityAudit(env, 'user', U, 'order_created', 'order', id, null, JSON.stringify({ total, payment_method: pay, items: items.length, store_id: store.id }), 'commerce');
@@ -319,10 +344,20 @@ export async function adminOrderAction(env, admin, id, action, p) {
   const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
   if (!o) return { error: 'not_found' };
   if (o.status === 'delivered' || o.status === 'cancelled') return { error: 'order_locked' };
+  if (action === 'otp') {
+    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    await env.DB.prepare('UPDATE customer_orders SET delivery_otp = ?, updated_at = ? WHERE id = ?').bind(otp, ts, id).run();
+    await addEvent(env, id, o.status, 'delivery_otp_generated');
+    return { ok: true, otp };
+  }
   const next = NEXT[o.status] && NEXT[o.status][action];
   if (!next) return { error: 'invalid_transition' };
   if ((action === 'reject' || action === 'cancel') && str(p && p.reason, 200).length < 2) return { error: 'reason_required' };
   if (action === 'deliver' && !o.driver_user_id) return { error: 'driver_required' };
+  if (action === 'deliver' && o.delivery_otp && !o.delivery_otp_verified) {
+    const got = str(p && p.otp, 12);
+    if (!got || got !== o.delivery_otp) return { error: 'bad_otp' };
+  }
   const ts = now();
   const reason = str(p && p.reason, 200);
   let payStatus = o.payment_status;
@@ -338,8 +373,9 @@ export async function adminOrderAction(env, admin, id, action, p) {
     commission = Math.round((o.subtotal * (Number(s.commission_pct) || 0)) / 100);
     courierShare = Math.round((o.delivery_fee * (Number(s.courier_share_pct) || 0)) / 100);
   }
-  await env.DB.prepare('UPDATE customer_orders SET status = ?, payment_status = ?, rejection_reason = ?, commission = ?, courier_share = ?, cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE id = ?')
-    .bind(next, payStatus, next === 'cancelled' ? reason : o.rejection_reason, commission, courierShare, next === 'cancelled' ? ts : o.cancelled_at, next === 'cancelled' ? (reason || 'admin_cancelled') : o.cancel_reason, ts, id).run();
+  const otpVerified = next === 'delivered' ? 1 : (o.delivery_otp_verified || 0);
+  await env.DB.prepare('UPDATE customer_orders SET status = ?, payment_status = ?, rejection_reason = ?, commission = ?, courier_share = ?, cancelled_at = ?, cancel_reason = ?, delivery_otp_verified = ?, updated_at = ? WHERE id = ?')
+    .bind(next, payStatus, next === 'cancelled' ? reason : o.rejection_reason, commission, courierShare, next === 'cancelled' ? ts : o.cancelled_at, next === 'cancelled' ? (reason || 'admin_cancelled') : o.cancel_reason, otpVerified, ts, id).run();
   await addEvent(env, id, next, action + (reason ? ': ' + reason : ''));
   await ID.identityAudit(env, 'admin', admin.email, 'order_' + action, 'order', id, o.status, next, 'commerce');
   const lab = ACT_LABEL[action] || [action, action];
@@ -736,6 +772,20 @@ export async function handleCommerceApi(request, env, url, path, method) {
     return ok(r);
   }
 
+  // Smart dispatch suggestion (nearest available drivers)
+  if (method === 'GET' && path === '/api/admin/dispatch/suggest') {
+    const oid = str(url.searchParams.get('order_id') || '', 60);
+    if (!oid) return ok({ error: 'order_id_required' }, 400);
+    const r = await suggestDriver(env, oid);
+    if (r.error) return ok({ error: r.error }, 404);
+    return ok(r);
+  }
+  // Operations control tower alerts
+  if (method === 'GET' && path === '/api/admin/ops/alerts') {
+    const r = await opsAlerts(env);
+    return ok(r);
+  }
+
   // Stores (businesses) + products
   if (method === 'GET' && path === '/api/admin/stores') {
     const rows = await env.DB.prepare('SELECT b.*, (SELECT COUNT(*) FROM products p WHERE p.business_id = b.id) AS products FROM businesses b ORDER BY b.created_at DESC LIMIT 500').all();
@@ -925,6 +975,43 @@ export async function handleCommerceApi(request, env, url, path, method) {
   }
 
   return ok({ error: 'not_found' }, 404);
+}
+
+function haversine(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = (x) => x * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export async function suggestDriver(env, orderId) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(orderId).first();
+  if (!o) return { error: 'not_found' };
+  if (o.delivery_lat == null || o.delivery_lng == null) return { error: 'no_delivery_location' };
+  const locs = await env.DB.prepare('SELECT user_id, lat, lng, updated_at FROM driver_locations').all();
+  const active = await env.DB.prepare("SELECT driver_user_id, COUNT(*) AS c FROM customer_orders WHERE status IN ('confirmed','preparing','out_for_delivery') AND driver_user_id IS NOT NULL GROUP BY driver_user_id").all();
+  const busy = {};
+  for (const r of (active.results || [])) busy[r.driver_user_id] = r.c;
+  const cands = [];
+  for (const l of (locs.results || [])) {
+    if (busy[l.user_id]) continue;
+    const dist = haversine(Number(l.lat), Number(l.lng), Number(o.delivery_lat), Number(o.delivery_lng));
+    cands.push({ user_id: l.user_id, distance_m: Math.round(dist), last_seen: l.updated_at });
+  }
+  cands.sort((a, b) => a.distance_m - b.distance_m);
+  return { order_id: orderId, candidates: cands.slice(0, 5) };
+}
+
+export async function opsAlerts(env) {
+  const nowMs = now();
+  const LATE = 30 * 60 * 1000;
+  const STALE = 5 * 60 * 1000;
+  const late = await env.DB.prepare("SELECT id, store_name, status, created_at FROM customer_orders WHERE status NOT IN ('delivered','cancelled') AND created_at < ? ORDER BY created_at ASC LIMIT 50").bind(nowMs - LATE).all();
+  const unassigned = await env.DB.prepare("SELECT id, store_name, status, created_at FROM customer_orders WHERE status IN ('pending','confirmed') AND driver_user_id IS NULL ORDER BY created_at ASC LIMIT 50").all();
+  const unresponsive = await env.DB.prepare("SELECT dl.user_id, dl.updated_at, co.id AS order_id FROM driver_locations dl JOIN customer_orders co ON co.driver_user_id = dl.user_id WHERE co.status = 'out_for_delivery' AND dl.updated_at < ?").bind(nowMs - STALE).all();
+  return { late_orders: late.results || [], unassigned_orders: unassigned.results || [], unresponsive_drivers: unresponsive.results || [], generated_at: nowMs };
 }
 
 export default { ensureCommerceSchema };
