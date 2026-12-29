@@ -15,8 +15,41 @@ jobs:
           node-version: 20
       - run: npm ci
       - run: npm run build
-      - uses: cloudflare/wrangler-action@v3
+      - name: Deploy Worker and assets
+        id: deploy
+        uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy --config panel/wrangler.production.toml
+          command: deploy --config panel/wrangler.production.toml --var GIT_SHA:${{ github.sha }}
+      - name: Verify published API matches this commit
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          body=""
+          ver=""
+          ok=0
+          for i in $(seq 1 12); do
+            body=$(curl -fsS --max-time 20 https://admin.haoma.ly/api/status || true)
+            ver=$(printf '%s' "$body" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);process.stdout.write(String(j.version||''))}catch(e){process.stdout.write('')}})")
+            if [ "$ver" = "$EXPECTED_SHA" ]; then
+              ok=1
+              echo "Published API version verified: $ver"
+              break
+            fi
+            echo "Attempt $i: published API version='$ver', expected='$EXPECTED_SHA'"
+            sleep 10
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::API republish failed or is stale. Expected commit $EXPECTED_SHA but the live API reports '$ver'. Last /api/status response: $body. Check Cloudflare deployment errors (for example SCRIPT_NAME mismatch)."
+            exit 1
+          fi
+          for host in admin.haoma.ly heetlak.haoma.ly; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://$host/" || true)
+            echo "$host -> HTTP $code"
+            if [ "$code" != "200" ]; then
+              echo "::error::Published site $host returned HTTP $code"
+              exit 1
+            fi
+          done

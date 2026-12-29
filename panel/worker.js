@@ -993,7 +993,7 @@ async function handleApi(request, env) {
   if (method === 'GET' && path === '/api/status') {
     const hasAdmin = (await countAdmins(env)) > 0;
     const admin = hasAdmin ? await getAdmin(request, env) : null;
-    return json({ hasAdmin, authed: !!admin, admin });
+    return json({ hasAdmin, authed: !!admin, admin, version: env.GIT_SHA || '' });
   }
   if (method === 'GET' && path === '/api/admin/qa/accounts') {
     const qaAdm = await getAdmin(request, env);
