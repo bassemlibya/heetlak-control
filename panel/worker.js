@@ -1085,13 +1085,17 @@ async function handleApi(request, env) {
 async function handleStatic(request, env) {
   if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 });
   const url = new URL(request.url);
-  const p = url.pathname;
-  const isAsset = /\.[a-z0-9]+$/i.test(p) && p !== '/index.html';
+  const host = (url.hostname || '').toLowerCase();
+  const isCustomerHost = host.startsWith('heetlak.');
+  const prefix = isCustomerHost ? '/customer' : '';
+  let p = url.pathname;
+  if (isCustomerHost && !p.startsWith('/customer')) p = '/customer' + (p === '/' ? '/' : p);
+  const isAsset = /\.[a-z0-9]+$/i.test(p) && !p.endsWith('/index.html');
   let res;
-  if (p === '/' || !isAsset) {
-    res = await env.ASSETS.fetch(new Request(new URL('/', url).toString(), { method: 'GET' }));
+  if (p === prefix + '/' || p === prefix || !isAsset) {
+    res = await env.ASSETS.fetch(new Request(new URL(prefix + '/', url).toString(), { method: 'GET' }));
   } else {
-    res = await env.ASSETS.fetch(request);
+    res = await env.ASSETS.fetch(new Request(new URL(p, url).toString(), { method: 'GET' }));
   }
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(PAGE_SEC)) out.headers.set(k, v);
