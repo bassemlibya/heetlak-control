@@ -73,7 +73,7 @@ const PAGE_SEC = {
   'referrer-policy': 'strict-origin-when-cross-origin',
   'x-frame-options': 'DENY',
   'content-security-policy':
-    "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' https://tile.openstreetmap.org; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:; connect-src 'self' https://tile.openstreetmap.org https://admin.haoma.ly; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
 /* ---------- auth helpers ---------- */
@@ -671,8 +671,13 @@ async function handleApi(request, env) {
     if (parsed.error) return json({ error: parsed.error }, 400);
     const p = parsed.body || {};
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    const purpose = typeof p.purpose === 'string' ? p.purpose.trim() : 'registration';
     if (!phone) return json({ error: 'bad_phone' }, 400);
-    const r = await ID.sendOtp(env, phone);
+    const tc = await ID.throttleCheck(env, 'otp:' + phone + ':' + purpose);
+    if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    const tf = await ID.throttleFail(env, 'otp:' + phone + ':' + purpose, 6, 10 * 60 * 1000);
+    if (tf.locked) return json({ error: 'locked', retry: tf.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    const r = await ID.sendOtp(env, phone, purpose);
     return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: verify OTP
@@ -682,7 +687,43 @@ async function handleApi(request, env) {
     const p = parsed.body || {};
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
     const code = typeof p.code === 'string' ? p.code.trim() : '';
-    const r = await ID.verifyOtp(env, phone, code);
+    const purpose = typeof p.purpose === 'string' ? p.purpose.trim() : 'registration';
+    const r = await ID.verifyOtp(env, phone, code, purpose);
+    if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  // Public: forgot password (send OTP)
+  if (method === 'POST' && path === '/api/auth/forgot-password') {
+    const parsed = await readBody(request);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    if (!phone) return json({ error: 'bad_phone' }, 400);
+    const r = await ID.forgotPassword(env, phone);
+    return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  // Public: reset password with OTP
+  if (method === 'POST' && path === '/api/auth/reset-password') {
+    const parsed = await readBody(request);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    const code = typeof p.code === 'string' ? p.code.trim() : '';
+    const newPassword = typeof p.newPassword === 'string' ? p.newPassword : (typeof p.password === 'string' ? p.password : '');
+    const r = await ID.resetPassword(env, phone, code, newPassword);
+    if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  // Authenticated: change password
+  if (method === 'POST' && path === '/api/auth/change-password') {
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return json({ error: 'unauthorized' }, 401, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    const parsed = await readBody(request);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const currentPassword = typeof p.currentPassword === 'string' ? p.currentPassword : (typeof p.oldPassword === 'string' ? p.oldPassword : '');
+    const newPassword = typeof p.newPassword === 'string' ? p.newPassword : (typeof p.password === 'string' ? p.password : '');
+    const r = await ID.changePassword(env, session, currentPassword, newPassword);
     if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }

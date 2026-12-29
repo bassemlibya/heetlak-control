@@ -470,7 +470,7 @@ textarea.input, .field textarea { min-height: 96px; resize: vertical; line-heigh
 .nav-group.collapsed .nav-items { display: none; }
 .gs { position: relative; flex: 1; min-width: 140px; max-width: 340px; }
 .gs-input { display: flex; align-items: center; gap: 8px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; color: var(--muted); }
-.gs-input input { border: 0; background: transparent; outline: none; width: 100%; font: inherit; color: var(--ink); }
+.gs-input input { border: 0; background: transparent; outline: none; width: 100%; font: inherit; color: var(--text); }
 .gs-results { position: absolute; top: calc(100% + 6px); inset-inline-start: 0; min-width: 260px; max-width: 420px; width: max-content; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,.14); z-index: 40; max-height: 60vh; overflow: auto; padding: 6px; }
 .gs-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: start; background: none; border: 0; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: inherit; font: inherit; }
 .gs-item:hover { background: var(--surface-2); }
@@ -505,4 +505,32 @@ textarea.input, .field textarea { min-height: 96px; resize: vertical; line-heigh
   .topbar .tb-title { display: none; }
   .tb-actions { flex: 1; min-width: 0; margin-inline-start: 0; }
   .gs { max-width: none; }
+}
+
+/* ===== professional polish (additive) ===== */
+.card { box-shadow: 0 1px 2px rgba(24,22,38,.04), 0 8px 24px rgba(24,22,38,.05); border-color: rgba(231,227,240,.9); transition: box-shadow .2s ease, transform .2s ease; }
+.card:hover { box-shadow: 0 2px 4px rgba(24,22,38,.05), 0 12px 32px rgba(24,22,38,.08); }
+.kpi-val { font-size: 30px; letter-spacing: -.6px; background: linear-gradient(135deg, var(--text), var(--pri)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.kpi-ic { width: 44px; height: 44px; border-radius: 13px; }
+.kpi { gap: 12px; }
+.nav-item { transition: background .18s ease, color .18s ease, transform .12s ease; }
+.nav-item:hover { transform: translateX(-2px); }
+[dir="ltr"] .nav-item:hover { transform: translateX(2px); }
+.nav-item.active { background: linear-gradient(90deg, var(--side-active), rgba(109,69,196,.18)); box-shadow: inset -3px 0 0 var(--pri-2); }
+.tbl th { position: sticky; top: 0; z-index: 2; backdrop-filter: blur(6px); background: color-mix(in srgb, var(--surface-2) 92%, transparent); }
+.tbl tbody tr { transition: background .12s ease; }
+.tbl tbody tr:hover { background: var(--surface-2); }
+.topbar { box-shadow: 0 1px 0 var(--line); }
+.content { animation: fadeUp .35s ease-out; }
+@keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.btn.primary { box-shadow: 0 4px 12px rgba(109,69,196,.25); }
+.btn.primary:hover { box-shadow: 0 6px 16px rgba(109,69,196,.35); transform: translateY(-1px); }
+.empty { padding: 48px 12px; }
+.empty svg { width: 48px; height: 48px; }
+.b-ic, .biz-logo { transition: transform .18s ease; }
+.b-ic:hover, .biz-logo:hover { transform: scale(1.05); }
+.sidebar { box-shadow: 4px 0 24px rgba(0,0,0,.18); }
+.brand b { letter-spacing: 2px; }
+@media (max-width: 960px) {
+  .card:hover { transform: none; }
 }

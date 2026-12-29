@@ -257,7 +257,7 @@ export async function handleAccountApi(request, env, url, path, method) {
     if (parsed.error) return bad(parsed.error);
     const p = parsed.body || {};
     const np = str(p.new_phone, 20), code = str(p.code, 10);
-    if (!phoneOk(np) || !/^\d{6}$/.test(code)) return bad('bad_code', 400);
+    if (!phoneOk(np) || !/^\d{4}$/.test(code)) return bad('bad_code', 400);
     const row = await env.DB.prepare('SELECT * FROM otp_codes WHERE phone = ? AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(np, code).first();
     if (!row) return bad('bad_code', 400);
     if (row.expires_at < now()) return bad('code_expired', 400);

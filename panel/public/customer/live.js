@@ -183,71 +183,7 @@
   // keep the cart badge in sync with live catalog prices
   var _groups = groups; // original helper is still used by some legacy paths
 
-  /* ---------- server OTP for sign-up ---------- */
-  X.rgs = function (v) {
-    if (v === 'fg') { S.s = { n: 'login' }; S.lg = { err: L('لاستعادة كلمة المرور تواصل مع الدعم عبر التطبيق أو لوحة الإدارة.', 'To reset your password, contact support in the app or the control panel.') }; render(); return; }
-    S.rg = newRg('reg'); S.fv = {}; S.rg.notice = ''; S.s = { n: 'reg' }; render();
-  };
-  X.rgre = function () {
-    var R = S.rg; if (!R || R.tries > 5) return;
-    if (!P_()) { R.err = L('لا يوجد اتصال بالخادم.', 'No server connection.'); render(); return; }
-    R.t = 30; R.err = ''; R.notice = L('جارٍ إرسال الرمز…', 'Sending the code…'); render();
-    authFetch('/api/auth/send-otp', { method: 'POST', body: JSON.stringify({ phone: R.phone }) }).then(function () {
-      R.notice = L('أرسلنا رمزاً مكوناً من 6 أرقام عبر رسالة نصية.', 'We sent a 6-digit code by SMS.'); render();
-      var iv = setInterval(function () { R.t = Math.max(0, R.t - 1); if (R.t <= 0) clearInterval(iv); }, 1000);
-    }).catch(function (e) { R.notice = ''; R.err = L('تعذّر إرسال الرمز. تحقق من الرقم وحاول لاحقاً.', 'Could not send the code. Check the number and try later.'); render(); });
-  };
-  X.rgn = function () {
-    var R = S.rg; if (!R || R.busy) return; var F = S.fv || {}; R.err = '';
-    if (R.i === 0) {
-      var p = normPh(F.ph); if (!phOk(p)) { R.err = L('أدخل رقماً ليبياً صحيحاً (مثال 0912345678)', 'Enter a valid Libyan number (e.g. 0912345678)'); render(); return; }
-      R.phone = p; R.i = 1; R.t = 0; [0, 1, 2, 3, 4, 5].forEach(function (k) { delete F['o' + k]; }); save(); X.rgre(); render(); return;
-    }
-    if (R.i === 1) {
-      var c = [0, 1, 2, 3, 4, 5].map(function (k) { return F['o' + k] || ''; }).join('');
-      if (c.length < 6) { R.err = L('أدخل الرمز كاملاً (6 أرقام)', 'Enter the full 6-digit code'); render(); return; }
-      R.busy = 1; render();
-      authFetch('/api/auth/verify-phone', { method: 'POST', body: JSON.stringify({ phone: R.phone, code: c }) }).then(function () {
-        R.busy = 0; R.i = 2; R.err = ''; delete R.notice; [0, 1, 2, 3, 4, 5].forEach(function (k) { delete F['o' + k]; }); render();
-      }).catch(function (e) { R.busy = 0; R.tries = (R.tries || 0) + 1; [0, 1, 2, 3, 4, 5].forEach(function (k) { delete F['o' + k]; }); R.err = (e && e.message === 'code_expired') ? L('انتهت صلاحية الرمز. أعد الإرسال.', 'The code expired. Send it again.') : L('الرمز غير صحيح', 'Incorrect code'); render(); });
-      return;
-    }
-    var n = (F.nm || '').trim();
-    if (n.length < 2) { R.err = L('أدخل اسمك', 'Enter your name'); render(); return; }
-    if ((F.p1 || '').length < 8 || pwScore(F.p1 || '') < 2) { R.err = L('كلمة المرور ضعيفة: 8 أحرف على الأقل مع حروف وأرقام', 'Weak password: 8+ characters with letters and numbers'); render(); return; }
-    if (F.p1 !== F.p2) { R.err = L('كلمتا المرور غير متطابقتين', 'Passwords do not match'); render(); return; }
-    if (!R.terms) { R.err = L('يلزم الموافقة على الشروط', 'You need to accept the terms'); render(); return; }
-    if (!P_()) { R.err = L('لا يوجد اتصال بالخادم.', 'No server connection.'); render(); return; }
-    R.busy = 1; render();
-    authFetch('/api/auth/register', { method: 'POST', body: JSON.stringify({ phone: R.phone, password: F.p1, name: n }) }).then(async function () {
-      R.busy = 0; await Repo.syncMe(); S.role = 'c'; S.city = R.city; R.done = true; S.fv = {}; save(); render();
-    }).catch(function (e) {
-      R.busy = 0; var m2 = (e && e.message) || '';
-      R.err = m2 === 'phone_taken' ? L('الرقم مسجّل مسبقاً. سجّل دخولك.', 'This number is already registered. Sign in.') : m2 === 'weak_password' ? L('كلمة المرور ضعيفة.', 'Weak password.') : L('تعذّر إنشاء الحساب. حاول مرة أخرى.', 'Could not create the account. Try again.'); render();
-    });
-  };
-  // The 6-digit OTP needs 6 inputs; rebuild the register step-1 view for 6 digits.
-  var V_reg_old = V.reg;
-  V.reg = function () {
-    var h = V_reg_old();
-    if (S.rg && S.rg.i === 1 && h.indexOf('data-pfo="0"') >= 0) {
-      // replace 4-digit OTP row with 6 boxes
-      h = h.replace(/<div class="otp">[\s\S]*?<\/div>/, '<div class="otp">' + [0, 1, 2, 3, 4, 5].map(function (k) { return '<input id="po' + k + '" class="po" data-pfo="' + k + '" inputmode="numeric" maxlength="1" value="' + esc((S.fv || {})['o' + k] || '') + '" aria-label="' + L('رقم', 'Digit') + ' ' + (k + 1) + '">'; }).join('') + '</div>');
-      if (S.rg.notice) h = h.replace('<div class="er" role="alert"></div>', '<div class="er" role="alert"></div><div class="muted">' + esc(S.rg.notice) + '</div>');
-    }
-    return h;
-  };
-  // Re-apply the 6-digit input behaviour for the extra two boxes.
-  APP.addEventListener('input', function (e) {
-    var t = e.target; if (!t || !t.dataset || t.dataset.pfo === undefined) return;
-    var pf = S.pf; if (pf) return; // payment OTP handled by legacy code
-    var R = S.rg; if (!R) return;
-    t.value = String(t.value || '').replace(/\D/g, '').slice(-1);
-    var k = +String(t.id).slice(2), F = S.fv || {};
-    F['o' + k] = t.value;
-    var nx = document.getElementById('po' + (k + 1)); if (t.value && nx) nx.focus();
-    if (k === 5 && t.value) { var c = [0, 1, 2, 3, 4, 5].map(function (i) { return F['o' + i] || ''; }).join(''); if (/^\d{6}$/.test(c)) X.rgn(); }
-  });
+  /* ---------- registration uses the 4-digit OTP flow from index.html ---------- */
 
   /* ---------- notifications ---------- */
   function loadNotifs() {

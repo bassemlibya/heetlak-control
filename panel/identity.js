@@ -1,6 +1,7 @@
 /* HEETLAK CONTROL — Unified Identity & Multi-Role (worker side, Phase 1) */
 'use strict';
 
+import { sendSmsHelper } from './comm.js';
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const b64 = (u8) => btoa(String.fromCharCode(...new Uint8Array(u8)));
@@ -24,6 +25,21 @@ function safeEq(a, b) {
 const sha256 = async (s) => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
 const uid = () => 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const now = () => Date.now();
+function normalizePhone(raw) {
+  let p = String(raw || '').trim().replace(/[\s-]/g, '');
+  if (!p) return '';
+  if (p.startsWith('+')) p = p.slice(1);
+  if (p.startsWith('0')) p = p.slice(1);
+  if (!p.startsWith('218')) p = '218' + p;
+  return p;
+}
+function isEmail(v) { return typeof v === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()); }
+function strongPw(pw) {
+  if (typeof pw !== 'string' || pw.length < 8) return false;
+  if (!/[A-Za-z]/.test(pw)) return false;
+  if (!/[0-9]/.test(pw)) return false;
+  return true;
+}
 
 const ROLES = [
   { code: 'CUSTOMER', ar: 'عميل', en: 'Customer' },
@@ -97,7 +113,7 @@ async function ensureIdentitySchema(env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS invitations (id TEXT PRIMARY KEY, type TEXT, target TEXT, role_code TEXT, business_id TEXT, store_id TEXT, token TEXT, status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER, created_by TEXT, created_at INTEGER NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS role_assignments (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, role_code TEXT NOT NULL, action TEXT NOT NULL, actor TEXT, reason TEXT, ts INTEGER NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS identity_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, active_role TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER)`),
-    env.DB.prepare(`CREATE TABLE IF NOT EXISTS otp_codes (id TEXT PRIMARY KEY, phone TEXT NOT NULL, code TEXT NOT NULL, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS otp_codes (id TEXT PRIMARY KEY, phone TEXT NOT NULL, code TEXT NOT NULL, code_hash TEXT, purpose TEXT NOT NULL DEFAULT 'registration', attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS identity_audit (id TEXT PRIMARY KEY, actor_type TEXT, actor_id TEXT, action TEXT NOT NULL, target_type TEXT, target_id TEXT, old_value TEXT, new_value TEXT, scope TEXT, ts INTEGER NOT NULL, prev_hash TEXT, hash TEXT)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS identity_throttle (key TEXT PRIMARY KEY, fails INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)`),
     // Performance indexes for common identity queries (idempotent).
@@ -116,6 +132,14 @@ async function ensureIdentitySchema(env) {
   ]);
   // Session device columns (idempotent; used by the customer account center).
   for (const sql of ['ALTER TABLE identity_sessions ADD COLUMN user_agent TEXT', 'ALTER TABLE identity_sessions ADD COLUMN last_seen_at INTEGER']) {
+    try { await env.DB.prepare(sql).run(); } catch (e) {}
+  }
+  for (const sql of [
+    'ALTER TABLE otp_codes ADD COLUMN code_hash TEXT',
+    'ALTER TABLE otp_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT \'registration\'',
+    'ALTER TABLE otp_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0',
+  ]) {
     try { await env.DB.prepare(sql).run(); } catch (e) {}
   }
   // seed roles
@@ -221,16 +245,22 @@ async function ensureDefaultRole(env, userId, actor) {
 }
 
 async function register(env, body) {
-  const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+  const phoneRaw = typeof body.phone === 'string' ? body.phone.trim() : '';
+  const phone = normalizePhone(phoneRaw);
   const password = typeof body.password === 'string' ? body.password : '';
   const name = typeof body.name === 'string' ? body.name.trim() : '';
-  if (!phone || !/^[0-9+]{6,20}$/.test(phone.replace(/[\s-]/g, ''))) return { error: 'bad_phone' };
-  if (password.length < 8) return { error: 'weak_password' };
+  if (!phone || !/^218[0-9]{9,10}$/.test(phone)) return { error: 'bad_phone' };
+  if (!strongPw(password)) return { error: 'weak_password' };
   if (name.length < 2) return { error: 'name_required' };
-  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
-  // check existing
+  const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim().toLowerCase() : null;
+  if (email && !isEmail(email)) return { error: 'bad_email' };
+  // check existing phone
   const ex = await env.DB.prepare('SELECT id FROM users WHERE phone = ?').bind(phone).first();
   if (ex) return { error: 'phone_taken' };
+  if (email) {
+    const exE = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    if (exE) return { error: 'email_taken' };
+  }
   const { salt, hash } = await makePw(password);
   const id = uid();
   const hid = haomaId();
@@ -243,14 +273,69 @@ async function register(env, body) {
   return { ok: true, userId: id, haomaId: hid };
 }
 
-async function login(env, phone, password) {
-  const row = await env.DB.prepare('SELECT * FROM users WHERE phone = ?').bind(phone).first();
+async function login(env, identifier, password) {
+  let row = null;
+  const id = String(identifier || '').trim();
+  if (isEmail(id)) {
+    row = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(id.toLowerCase()).first();
+  } else {
+    const phone = normalizePhone(id);
+    row = await env.DB.prepare('SELECT * FROM users WHERE phone = ?').bind(phone).first();
+  }
   if (!row) return { error: 'bad_credentials' };
   if (row.status !== 'active') return { error: 'account_suspended' };
   const hash = await hashPw(password, row.salt);
   if (!safeEq(hash, row.password_hash)) return { error: 'bad_credentials' };
   await env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now(), row.id).run();
   return { ok: true, user: row };
+}
+
+async function forgotPassword(env, phone) {
+  const p = normalizePhone(phone);
+  if (!p) return { error: 'bad_phone' };
+  const u = await env.DB.prepare('SELECT id, status FROM users WHERE phone = ?').bind(p).first();
+  // Do not reveal existence? For UX we return ok either way but only send if exists.
+  if (u && u.status === 'active') {
+    const r = await sendOtp(env, p, 'password_reset');
+    if (r && r.error) return r;
+  }
+  return { ok: true };
+}
+
+async function resetPassword(env, phone, code, newPassword) {
+  const p = normalizePhone(phone);
+  if (!p) return { error: 'bad_phone' };
+  if (!strongPw(newPassword)) return { error: 'weak_password' };
+  const row = await env.DB.prepare('SELECT id, salt FROM users WHERE phone = ?').bind(p).first();
+  if (!row) return { error: 'not_found' };
+  // If a code is provided, verify it (single-use). Otherwise require a recently-used password_reset OTP.
+  if (code) {
+    const vr = await verifyOtp(env, p, code, 'password_reset');
+    if (vr && vr.error) return vr;
+  } else {
+    const recent = await env.DB.prepare('SELECT id FROM otp_codes WHERE phone = ? AND purpose = ? AND used = 1 AND created_at > ? ORDER BY created_at DESC LIMIT 1').bind(p, 'password_reset', now() - 10 * 60 * 1000).first();
+    if (!recent) return { error: 'not_verified' };
+  }
+  const { salt, hash } = await makePw(newPassword);
+  await env.DB.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').bind(hash, salt, row.id).run();
+  await revokeSessions(env, row.id);
+  await identityAudit(env, 'user', row.id, 'password_reset', 'user', row.id, null, null, '');
+  return { ok: true };
+}
+
+async function changePassword(env, session, currentPassword, newPassword) {
+  if (!session) return { error: 'unauthorized' };
+  if (!strongPw(newPassword)) return { error: 'weak_password' };
+  const row = await env.DB.prepare('SELECT id, password_hash, salt FROM users WHERE id = ?').bind(session.userId).first();
+  if (!row) return { error: 'not_found' };
+  const curHash = await hashPw(currentPassword, row.salt);
+  if (!safeEq(curHash, row.password_hash)) return { error: 'bad_credentials' };
+  const { salt, hash } = await makePw(newPassword);
+  await env.DB.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').bind(hash, salt, row.id).run();
+  // revoke other sessions
+  try { await env.DB.prepare('UPDATE identity_sessions SET revoked_at = ? WHERE user_id = ? AND token_hash <> ?').bind(now(), row.id, session.tokenHash).run(); } catch (e) {}
+  await identityAudit(env, 'user', row.id, 'password_changed', 'user', row.id, null, null, '');
+  return { ok: true };
 }
 
 async function createSession(env, request, userId, activeRole) {
@@ -268,30 +353,81 @@ async function createSession(env, request, userId, activeRole) {
   return token;
 }
 
-async function sendOtp(env, phone) {
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+function toIntlPhone(phone) {
+  let p = String(phone || '').replace(/[^0-9]/g, '');
+  if (p.startsWith('0')) p = p.slice(1);
+  if (!p.startsWith('218')) p = '218' + p;
+  return p;
+}
+
+async function sendOtp(env, phone, purpose) {
+  purpose = (typeof purpose === 'string' && purpose.trim()) ? purpose.trim() : 'registration';
+  const p = normalizePhone(phone);
+  if (!p) return { error: 'bad_phone' };
+  // resend cooldown: 60s between sends for same phone+purpose
+  try {
+    const last = await env.DB.prepare('SELECT created_at FROM otp_codes WHERE phone = ? AND purpose = ? ORDER BY created_at DESC LIMIT 1').bind(p, purpose).first();
+    if (last && (now() - Number(last.created_at) < 60 * 1000)) {
+      return { error: 'cooldown', retry: Math.ceil((60 * 1000 - (now() - Number(last.created_at))) / 1000) };
+    }
+  } catch (e) {}
   const id = uid();
-  await env.DB.prepare('INSERT INTO otp_codes (id,phone,code,expires_at,used,created_at) VALUES (?,?,?,?,0,?)')
-    .bind(id, phone, code, now() + 10 * 60 * 1000, now()).run();
-  // send via Resala if configured
   const token = env && (env.RESALA_API_TOKEN || env.RESALA_TOKEN || env.RESALA_API_KEY);
+  let code;
   if (token) {
     try {
-      const url = 'https://dev.resala.ly/api/v1/messages';
-      await fetch(url, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, content: 'HEETLAK verification code: ' + code }) });
-    } catch (e) {}
+      const testMode = env && (env.RESALA_TEST === '1' || env.RESALA_TEST === 'true');
+      const sender = (env && env.RESALA_SENDER) ? String(env.RESALA_SENDER).trim() : 'Resala';
+      let url = 'https://dev.resala.ly/api/v1/pins?len=4&service_name=' + encodeURIComponent('HEETLAK');
+      if (sender) url += '&sender=' + encodeURIComponent(sender);
+      if (testMode) url += '&test';
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: toIntlPhone(p) }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) return { error: 'sms_send_failed', detail: (data && (data.type || data.message)) || r.status };
+      if (!data || !data.pin) return { error: 'sms_send_failed', detail: 'no_pin' };
+      code = String(data.pin);
+    } catch (e) {
+      return { error: 'sms_send_failed', detail: String(e && e.message ? e.message : e) };
+    }
+  } else {
+    code = String(1000 + Math.floor(Math.random() * 9000));
   }
-  // Debug aid for local tests only (never enabled in production environments).
+  const codeHash = await sha256(code);
+  await env.DB.prepare('INSERT INTO otp_codes (id,phone,code,code_hash,purpose,expires_at,used,attempts,created_at) VALUES (?,?,?,?,?,?,0,0,?)')
+    .bind(id, p, '', codeHash, purpose, now() + 10 * 60 * 1000, now()).run();
   if (env && env.DEBUG_OTP === '1') return { ok: true, id, code };
   return { ok: true, id };
 }
 
-async function verifyOtp(env, phone, code) {
-  const row = await env.DB.prepare('SELECT * FROM otp_codes WHERE phone = ? AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(phone, code).first();
+async function verifyOtp(env, phone, code, purpose) {
+  purpose = (typeof purpose === 'string' && purpose.trim()) ? purpose.trim() : 'registration';
+  const p = normalizePhone(phone);
+  const c = String(code || '').trim();
+  if (!p || !c) return { error: 'bad_code' };
+  const codeHash = await sha256(c);
+  // find latest unused otp for phone+purpose
+  const row = await env.DB.prepare('SELECT * FROM otp_codes WHERE phone = ? AND purpose = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(p, purpose).first();
   if (!row) return { error: 'bad_code' };
   if (row.expires_at < now()) return { error: 'code_expired' };
+  if ((row.attempts || 0) >= 5) {
+    await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
+    return { error: 'too_many_attempts' };
+  }
+  // compare hash (support legacy plaintext rows)
+  const storedHash = row.code_hash || (row.code ? await sha256(row.code) : '');
+  // constant-time compare via safeEq on hex strings
+  if (!safeEq(storedHash, codeHash)) {
+    await env.DB.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?').bind(row.id).run();
+    return { error: 'bad_code' };
+  }
   await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
-  await env.DB.prepare('UPDATE users SET phone_verified = 1 WHERE phone = ?').bind(phone).run();
+  if (purpose === 'registration' || purpose === 'verify_phone') {
+    await env.DB.prepare('UPDATE users SET phone_verified = 1 WHERE phone = ?').bind(p).run();
+  }
   return { ok: true };
 }
 
@@ -690,5 +826,6 @@ export {
   listMembers, addMember, updateMember, removeMember,
   createInvitation, listInvitations, acceptInvitation, rejectInvitation,
   listAudit, myBusinesses,
+  forgotPassword, resetPassword, changePassword, normalizePhone,
 };
 export default { ensureIdentitySchema };
