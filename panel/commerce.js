@@ -630,7 +630,10 @@ export async function handleCommerceApi(request, env, url, path, method) {
   const isAdmin = path.startsWith('/api/admin/');
   const isAccountOrders = path.startsWith('/api/account/orders') || path.startsWith('/api/account/notifications') || path === '/api/account/coupon';
   const isDriverLoc = path === '/api/driver/location';
-  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc) return null;
+  const isDriverOrders = path === '/api/driver/orders';
+  const isMerchantOrders = path === '/api/merchant/orders';
+  const isMerchantStore = path === '/api/merchant/store';
+  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc && !isDriverOrders && !isMerchantOrders && !isMerchantStore) return null;
 
   if (method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: Object.assign(cors(request), { 'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, idempotency-key', 'access-control-max-age': '86400' }) });
@@ -663,6 +666,40 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const r = await recordDriverLocation(env, session.userId, parsed.body || {});
     if (r.error) return corsJson(request, { error: r.error }, 400);
     return corsJson(request, r);
+  }
+
+  if (isDriverOrders) {
+    if (method !== 'GET') return corsJson(request, { error: 'method_not_allowed' }, 405);
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
+    const roles = await ID.activeRoles(env, session.userId);
+    if (!roles.includes('DRIVER')) return corsJson(request, { error: 'forbidden' }, 403);
+    const rows = await env.DB.prepare("SELECT * FROM customer_orders WHERE driver_user_id = ? ORDER BY created_at DESC LIMIT 100").bind(session.userId).all();
+    return corsJson(request, { orders: rows.results || [] });
+  }
+
+  if (isMerchantOrders) {
+    if (method !== 'GET') return corsJson(request, { error: 'method_not_allowed' }, 405);
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
+    const roles = await ID.activeRoles(env, session.userId);
+    if (!roles.includes('MERCHANT') && !roles.includes('BUSINESS_OWNER') && !roles.includes('STORE_MANAGER')) return corsJson(request, { error: 'forbidden' }, 403);
+    const stores = await env.DB.prepare('SELECT id FROM businesses WHERE owner_user_id = ?').bind(session.userId).all();
+    const storeIds = (stores.results || []).map((s) => s.id);
+    if (!storeIds.length) return corsJson(request, { orders: [] });
+    const ph = storeIds.map(() => '?').join(',');
+    const rows = await env.DB.prepare(`SELECT * FROM customer_orders WHERE store_id IN (${ph}) ORDER BY created_at DESC LIMIT 100`).bind(...storeIds).all();
+    return corsJson(request, { orders: rows.results || [] });
+  }
+
+  if (isMerchantStore) {
+    if (method !== 'GET') return corsJson(request, { error: 'method_not_allowed' }, 405);
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
+    const roles = await ID.activeRoles(env, session.userId);
+    if (!roles.includes('MERCHANT') && !roles.includes('BUSINESS_OWNER') && !roles.includes('STORE_MANAGER')) return corsJson(request, { error: 'forbidden' }, 403);
+    const stores = await env.DB.prepare('SELECT * FROM businesses WHERE owner_user_id = ?').bind(session.userId).all();
+    return corsJson(request, { stores: stores.results || [] });
   }
 
   if (isAccountOrders) {

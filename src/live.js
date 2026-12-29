@@ -300,7 +300,7 @@
   var _sync = Repo.syncMe;
   Repo.syncMe = async function () {
     try { await _sync(); } catch (e) {}
-    if (DB.me && DB.me !== 'u0') { S.role = 'c'; save(); }
+    /* keep the role chosen by syncMe; do not force customer */
   };
   setInterval(function () {
     if (document.hidden || !P_()) return;

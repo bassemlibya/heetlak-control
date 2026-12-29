@@ -219,7 +219,7 @@ const ROLE_OF={ret:'m',groc:'m',rest:'r',phar:'p',hb:'h'},TY_IC={rest:'fork',gro
 const COV={rest:['#7046C7','#B7A6E3'],groc:['#13633F','#7DDBA9'],phar:['#1D4F9C','#9CC1F5'],ret:['#B26A00','#F2C879'],hb:['#A62A3D','#F29AA8']};
 const bz=id=>DB.biz[id]||(DB.biz[id]={hrs:Array.from({length:7},()=>({on:1,o:'00:00',c:'23:59'})),hol:[],tmp:0,until:'',ap:{on:1,n:3},miss:0,paused:0});
 const lday=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
-const API_BASE=(typeof localStorage!=='undefined'&&(localStorage.getItem('h_api')||'https://heetlak-control-cnz6lh-preview.freebuff.site'))||'';
+const API_BASE=(typeof localStorage!=='undefined'&&(localStorage.getItem('h_api')||'https://heetlak.haoma.ly'))||'';
 async function authFetch(path,opts){opts=opts||{};const r=await fetch(API_BASE+path,Object.assign({credentials:'include',headers:{'content-type':'application/json'}},opts));let j=null;try{j=await r.json()}catch(e){}if(!r.ok)throw new Error((j&&j.error)||('http_'+r.status));return j}
 S.cats=null;
 const PANEL_API_DEFAULT='https://heetlak-control-cnz6lh-preview.freebuff.site';
