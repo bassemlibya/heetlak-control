@@ -330,6 +330,54 @@
     }
   }, 15000);
 
+  /* ---------- service worker + web push ---------- */
+  var _swReg = null;
+  function _urlBase64ToUint8Array(b64) {
+    const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function registerSW() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('sw.js', { scope: './' }).then(function (reg) { _swReg = reg; }).catch(function () {});
+  }
+  X.enablePush = async function () {
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      try { alert(L('المتصفح لا يدعم الإشعارات الفورية.', 'This browser does not support push notifications.')); } catch (e) {}
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') perm = await Notification.requestPermission();
+    if (perm !== 'granted') { try { alert(L('لم يتم منح إذن الإشعارات.', 'Notification permission not granted.')); } catch (e) {} return; }
+    try {
+      if (!_swReg) _swReg = await navigator.serviceWorker.ready;
+      const r = await authFetch('/api/account/push/vapid-public-key', { method: 'GET' });
+      const pub = r && r.publicKey;
+      if (!pub) { try { alert(L('Push غير مُعدّ على الخادم.', 'Push is not configured on server.')); } catch (e) {} return; }
+      const sub = await _swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: _urlBase64ToUint8Array(pub) });
+      const j = sub.toJSON();
+      await authFetch('/api/account/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys }) });
+      try { alert(L('تم تفعيل الإشعارات الفورية.', 'Push notifications enabled.')); } catch (e) {}
+    } catch (e) {
+      console.error('enablePush err', e && e.message);
+      try { alert(L('تعذّر تفعيل الإشعارات الفورية.', 'Could not enable push notifications.')); } catch (e2) {}
+    }
+  };
+  X.disablePush = async function () {
+    try {
+      if (_swReg) {
+        const sub = await _swReg.pushManager.getSubscription();
+        if (sub) { await authFetch('/api/account/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint }) }); await sub.unsubscribe(); }
+      } else {
+        await authFetch('/api/account/push/unsubscribe', { method: 'POST', body: '{}' });
+      }
+    } catch (e) {}
+  };
+  // register SW after load
+  setTimeout(registerSW, 1000);
+
   // Start loading the live catalog right away.
   S.live.addrs = null;
   loadCatalog(true);

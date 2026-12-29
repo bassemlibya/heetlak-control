@@ -254,7 +254,18 @@
     if (S.notifs.loading || !P_() || DB.me === 'u0') return;
     S.notifs.loading = true;
     authFetch('/api/account/notifications?limit=30', { method: 'GET' }).then(function (r) {
-      S.notifs.list = (r && r.notifications) || []; S.notifs.unread = (r && r.unread) || 0;
+      var list = (r && r.notifications) || [];
+      var seen = S.notifSeen || (S.notifSeen = {});
+      var soundMap = { new_order:'new_order', order_accepted:'order_accepted', order_preparing:'order_preparing', driver_assigned:'driver_assigned', driver_nearby:'driver_nearby', order_picked_up:'order_picked_up', order_delivered:'order_delivered', payment_success:'payment_success', payment_failed:'payment_failed', new_message:'new_message', urgent_alert:'urgent_alert' };
+      list.forEach(function (n) {
+        if (n.read_at) return;
+        if (seen[n.id]) return;
+        seen[n.id] = 1;
+        var key = soundMap[n.type] || 'general_notification';
+        if (typeof playSound === 'function') playSound(key);
+      });
+      try { localStorage.setItem('h_notifSeen', JSON.stringify(seen)); } catch (e) {}
+      S.notifs.list = list; S.notifs.unread = (r && r.unread) || 0;
       if (S.s.n === 'notifs') render();
     }).catch(function () { S.notifs.list = S.notifs.list || []; }).then(function () { S.notifs.loading = false; });
   }
@@ -300,7 +311,7 @@
   var _sync = Repo.syncMe;
   Repo.syncMe = async function () {
     try { await _sync(); } catch (e) {}
-    if (DB.me && DB.me !== 'u0') { S.role = 'c'; save(); }
+    /* keep the role chosen by syncMe; do not force customer */
   };
   setInterval(function () {
     if (document.hidden || !P_()) return;
@@ -318,6 +329,54 @@
       loadNotifs();
     }
   }, 15000);
+
+  /* ---------- service worker + web push ---------- */
+  var _swReg = null;
+  function _urlBase64ToUint8Array(b64) {
+    const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function registerSW() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('sw.js', { scope: './' }).then(function (reg) { _swReg = reg; }).catch(function () {});
+  }
+  X.enablePush = async function () {
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      try { alert(L('المتصفح لا يدعم الإشعارات الفورية.', 'This browser does not support push notifications.')); } catch (e) {}
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') perm = await Notification.requestPermission();
+    if (perm !== 'granted') { try { alert(L('لم يتم منح إذن الإشعارات.', 'Notification permission not granted.')); } catch (e) {} return; }
+    try {
+      if (!_swReg) _swReg = await navigator.serviceWorker.ready;
+      const r = await authFetch('/api/account/push/vapid-public-key', { method: 'GET' });
+      const pub = r && r.publicKey;
+      if (!pub) { try { alert(L('Push غير مُعدّ على الخادم.', 'Push is not configured on server.')); } catch (e) {} return; }
+      const sub = await _swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: _urlBase64ToUint8Array(pub) });
+      const j = sub.toJSON();
+      await authFetch('/api/account/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys }) });
+      try { alert(L('تم تفعيل الإشعارات الفورية.', 'Push notifications enabled.')); } catch (e) {}
+    } catch (e) {
+      console.error('enablePush err', e && e.message);
+      try { alert(L('تعذّر تفعيل الإشعارات الفورية.', 'Could not enable push notifications.')); } catch (e2) {}
+    }
+  };
+  X.disablePush = async function () {
+    try {
+      if (_swReg) {
+        const sub = await _swReg.pushManager.getSubscription();
+        if (sub) { await authFetch('/api/account/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint }) }); await sub.unsubscribe(); }
+      } else {
+        await authFetch('/api/account/push/unsubscribe', { method: 'POST', body: '{}' });
+      }
+    } catch (e) {}
+  };
+  // register SW after load
+  setTimeout(registerSW, 1000);
 
   // Start loading the live catalog right away.
   S.live.addrs = null;

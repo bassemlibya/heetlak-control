@@ -710,6 +710,7 @@ async function handleApi(request, env) {
     const session = await ID.getIdentitySession(request, env);
     if (session) {
       await env.DB.prepare('UPDATE identity_sessions SET revoked_at = ? WHERE token_hash = ?').bind(Date.now(), session.tokenHash).run();
+      try { await env.DB.prepare('UPDATE push_subscriptions SET revoked_at = ? WHERE user_id = ?').bind(Date.now(), session.userId).run(); } catch (e) {}
     }
     return json({ ok: true }, 200, { 'set-cookie': ID.makeSessionCookie(request, '', 0, 'hi_sid', 'None'), 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }

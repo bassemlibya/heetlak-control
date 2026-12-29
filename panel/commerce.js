@@ -3,6 +3,7 @@
  * Customer endpoints use the identity session (hi_sid); admin endpoints use the panel session (hc_sid).
  */
 'use strict';
+import * as PUSH from './push.js';
 import * as ID from './identity.js';
 
 const now = () => Date.now();
@@ -99,6 +100,8 @@ export async function ensureCommerceSchema(env) {
     'ALTER TABLE products ADD COLUMN low_stock_threshold INTEGER NOT NULL DEFAULT 5',
     'ALTER TABLE customer_orders ADD COLUMN delivery_otp TEXT',
     'ALTER TABLE customer_orders ADD COLUMN delivery_otp_verified INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE notifications ADD COLUMN event_id TEXT',
+    'ALTER TABLE notifications ADD COLUMN priority INTEGER NOT NULL DEFAULT 0',
   ];
   for (const sql of alters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
   // Seed default app settings once (idempotent).
@@ -122,13 +125,16 @@ export async function ensureCommerceSchema(env) {
       id TEXT PRIMARY KEY, business_id TEXT NOT NULL, name_ar TEXT NOT NULL, name_en TEXT,
       description TEXT, price INTEGER NOT NULL DEFAULT 0, category TEXT NOT NULL DEFAULT '',
       rx INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0,
+      stock INTEGER, low_stock_threshold INTEGER NOT NULL DEFAULT 5,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_products_business ON products(business_id, available)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS notifications (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, type TEXT NOT NULL, title_ar TEXT, title_en TEXT,
       body_ar TEXT, body_en TEXT, order_id TEXT, channel TEXT NOT NULL DEFAULT 'inapp',
-      status TEXT NOT NULL DEFAULT 'sent', read_at INTEGER, created_at INTEGER NOT NULL)`),
+      status TEXT NOT NULL DEFAULT 'sent', read_at INTEGER, created_at INTEGER NOT NULL,
+      event_id TEXT, priority INTEGER NOT NULL DEFAULT 0)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_notifications_event ON notifications(event_id, user_id)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS coupons (
       code TEXT PRIMARY KEY, type TEXT NOT NULL, value INTEGER NOT NULL, min_order INTEGER NOT NULL DEFAULT 0,
@@ -140,6 +146,22 @@ export async function ensureCommerceSchema(env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS driver_locations (
       user_id TEXT PRIMARY KEY, lat REAL NOT NULL, lng REAL NOT NULL, speed REAL, heading REAL,
       accuracy REAL, status TEXT NOT NULL DEFAULT 'available', updated_at INTEGER NOT NULL)`),
+  ]);
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, endpoint TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+      user_agent TEXT, role TEXT, created_at INTEGER NOT NULL, last_used INTEGER, revoked_at INTEGER)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id, revoked_at)'),
+    env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_push_subs_endpoint ON push_subscriptions(endpoint)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notification_preferences (
+      user_id TEXT PRIMARY KEY, prefs TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notification_events (
+      event_id TEXT PRIMARY KEY, type TEXT NOT NULL, entity_type TEXT, entity_id TEXT, created_at INTEGER NOT NULL,
+      payload TEXT)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notification_delivery_logs (
+      id TEXT PRIMARY KEY, notification_id TEXT, channel TEXT NOT NULL, status TEXT NOT NULL,
+      error TEXT, ts INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_delivery_logs_notif ON notification_delivery_logs(notification_id)'),
   ]);
   // Default settings once.
   const defs = {
@@ -170,12 +192,29 @@ export async function getSettings(env) {
 }
 
 /* ---------- notifications ---------- */
-export async function notify(env, userId, type, titleAr, titleEn, bodyAr, bodyEn, orderId) {
+export async function notify(env, userId, type, titleAr, titleEn, bodyAr, bodyEn, orderId, eventId, priority) {
   if (!userId) return;
+  const eid = eventId || (orderId ? (type + ':' + orderId) : (type + ':' + Date.now()));
+  // Idempotency: skip if this user already received this event.
   try {
-    await env.DB.prepare('INSERT INTO notifications (id,user_id,type,title_ar,title_en,body_ar,body_en,order_id,channel,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .bind(uid('nt'), userId, type, titleAr || '', titleEn || titleAr || '', bodyAr || '', bodyEn || bodyAr || '', orderId || null, 'inapp', 'sent', now()).run();
-  } catch (e) { console.error('notify err', e && e.message); }
+    const ex = await env.DB.prepare('SELECT id FROM notifications WHERE event_id = ? AND user_id = ?').bind(eid, userId).first();
+    if (ex) return;
+  } catch (e) {}
+  const nid = uid('nt');
+  const pr = (typeof priority === 'number') ? priority : (type === 'urgent_alert' ? 2 : 0);
+  try {
+    await env.DB.prepare('INSERT INTO notifications (id,user_id,type,title_ar,title_en,body_ar,body_en,order_id,channel,status,created_at,event_id,priority) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(nid, userId, type, titleAr || '', titleEn || titleAr || '', bodyAr || '', bodyEn || bodyAr || '', orderId || null, 'inapp', 'sent', now(), eid, pr).run();
+  } catch (e) { console.error('notify err', e && e.message); return; }
+  // Record event (best-effort).
+  try { await env.DB.prepare('INSERT OR IGNORE INTO notification_events (event_id,type,entity_type,entity_id,created_at,payload) VALUES (?,?,?,?,?,?)').bind(eid, type, 'order', orderId || null, now(), null).run(); } catch (e) {}
+  // Delivery log.
+  try { await env.DB.prepare('INSERT INTO notification_delivery_logs (id,notification_id,channel,status,ts) VALUES (?,?,?,?,?)').bind(uid('dl'), nid, 'inapp', 'sent', now()).run(); } catch (e) {}
+  // Push (best-effort, async-ish but awaited for cleanup).
+  try {
+    const pushPayload = { title: titleAr || '', body: bodyAr || '', type, order_id: orderId || null, notification_id: nid, urgent: pr >= 2, url: '/?n=' + encodeURIComponent(nid) };
+    await PUSH.sendPushToUser(env, userId, pushPayload);
+  } catch (e) { console.error('push err', e && e.message); }
 }
 
 /* ---------- catalog ---------- */
@@ -628,7 +667,7 @@ async function liveMapOrders(env) {
 export async function handleCommerceApi(request, env, url, path, method) {
   const isCatalog = path === '/api/catalog' || path.startsWith('/api/catalog/');
   const isAdmin = path.startsWith('/api/admin/');
-  const isAccountOrders = path.startsWith('/api/account/orders') || path.startsWith('/api/account/notifications') || path === '/api/account/coupon';
+  const isAccountOrders = path.startsWith('/api/account/orders') || path.startsWith('/api/account/notifications') || path === '/api/account/coupon' || path.startsWith('/api/account/notification-preferences') || path.startsWith('/api/account/push');
   const isDriverLoc = path === '/api/driver/location';
   const isDriverOrders = path === '/api/driver/orders';
   const isMerchantOrders = path === '/api/merchant/orders';
@@ -746,6 +785,79 @@ export async function handleCommerceApi(request, env, url, path, method) {
     }
     if (method === 'POST' && path === '/api/account/notifications/read-all') {
       await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').bind(now(), U).run();
+      return ok({ ok: true });
+    }
+
+    // ---- VAPID public key ----
+    if (method === 'GET' && path === '/api/account/push/vapid-public-key') {
+      return ok({ publicKey: PUSH.vapidPublicKey(env) });
+    }
+    // ---- push subscribe ----
+    if (method === 'POST' && path === '/api/account/push/subscribe') {
+      const parsed = await readBody(request);
+      if (parsed.error) return ok({ error: parsed.error }, 400);
+      const p = parsed.body || {};
+      const endpoint = (typeof p.endpoint === 'string' ? p.endpoint.trim() : '');
+      const keys = (p.keys && typeof p.keys === 'object') ? p.keys : {};
+      const p256dh = (typeof keys.p256dh === 'string') ? keys.p256dh.trim() : '';
+      const auth = (typeof keys.auth === 'string') ? keys.auth.trim() : '';
+      if (!endpoint || !p256dh || !auth) return ok({ error: 'bad_subscription' }, 400);
+      // Validate endpoint URL
+      try { new URL(endpoint); } catch (e) { return ok({ error: 'bad_endpoint' }, 400); }
+      const ua = String(request.headers.get('user-agent') || '').slice(0, 200);
+      const roles = await ID.activeRoles(env, U);
+      const role = (roles && roles[0]) || 'CUSTOMER';
+      const id = uid('ps');
+      try {
+        await env.DB.prepare('INSERT INTO push_subscriptions (id,user_id,endpoint,p256dh,auth,user_agent,role,created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth, user_agent=excluded.user_agent, role=excluded.role, revoked_at=NULL, last_used=?')
+          .bind(id, U, endpoint, p256dh, auth, ua, role, now(), now()).run();
+      } catch (e) {
+        // fallback for older D1 without upsert: try update then insert
+        try { await env.DB.prepare('UPDATE push_subscriptions SET user_id=?, p256dh=?, auth=?, user_agent=?, role=?, revoked_at=NULL, last_used=? WHERE endpoint=?').bind(U, p256dh, auth, ua, role, now(), endpoint).run(); } catch (e2) {}
+        const ex = await env.DB.prepare('SELECT id FROM push_subscriptions WHERE endpoint = ?').bind(endpoint).first();
+        if (!ex) {
+          try { await env.DB.prepare('INSERT INTO push_subscriptions (id,user_id,endpoint,p256dh,auth,user_agent,role,created_at) VALUES (?,?,?,?,?,?,?,?)').bind(id, U, endpoint, p256dh, auth, ua, role, now()).run(); } catch (e3) { return ok({ error: 'subscribe_failed' }, 500); }
+        }
+      }
+      return ok({ ok: true });
+    }
+    if (method === 'POST' && path === '/api/account/push/unsubscribe') {
+      const parsed = await readBody(request);
+      const p = (parsed && parsed.body) ? parsed.body : {};
+      const endpoint = (typeof p.endpoint === 'string') ? p.endpoint.trim() : '';
+      if (endpoint) {
+        await env.DB.prepare('UPDATE push_subscriptions SET revoked_at = ? WHERE user_id = ? AND endpoint = ?').bind(now(), U, endpoint).run();
+      } else {
+        await env.DB.prepare('UPDATE push_subscriptions SET revoked_at = ? WHERE user_id = ?').bind(now(), U).run();
+      }
+      return ok({ ok: true });
+    }
+    if (method === 'GET' && path === '/api/account/push/subscriptions') {
+      const rows = await env.DB.prepare('SELECT id, endpoint, user_agent, role, created_at, last_used, revoked_at FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC').bind(U).all();
+      return ok({ subscriptions: rows.results || [] });
+    }
+    // ---- notification preferences ----
+    if (method === 'GET' && path === '/api/account/notification-preferences') {
+      const row = await env.DB.prepare('SELECT prefs, updated_at FROM notification_preferences WHERE user_id = ?').bind(U).first();
+      let prefs = {};
+      if (row && row.prefs) { try { prefs = JSON.parse(row.prefs); } catch (e) { prefs = {}; } }
+      return ok({ preferences: prefs, updated_at: row ? row.updated_at : null });
+    }
+    if (method === 'POST' && path === '/api/account/notification-preferences') {
+      const parsed = await readBody(request);
+      if (parsed.error) return ok({ error: parsed.error }, 400);
+      const p = parsed.body || {};
+      const prefs = (p.preferences && typeof p.preferences === 'object') ? p.preferences : p;
+      const clean = {};
+      // whitelist keys
+      const allowed = ['on', 'vol', 'vib', 'dnd', 'dndStart', 'dndEnd', 'events'];
+      for (const k of allowed) { if (Object.prototype.hasOwnProperty.call(prefs, k)) clean[k] = prefs[k]; }
+      await env.DB.prepare('INSERT INTO notification_preferences (user_id, prefs, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET prefs=excluded.prefs, updated_at=excluded.updated_at')
+        .bind(U, JSON.stringify(clean), now()).run().catch(async () => {
+          const ex = await env.DB.prepare('SELECT user_id FROM notification_preferences WHERE user_id = ?').bind(U).first();
+          if (ex) await env.DB.prepare('UPDATE notification_preferences SET prefs=?, updated_at=? WHERE user_id=?').bind(JSON.stringify(clean), now(), U).run();
+          else await env.DB.prepare('INSERT INTO notification_preferences (user_id, prefs, updated_at) VALUES (?,?,?)').bind(U, JSON.stringify(clean), now()).run();
+        });
       return ok({ ok: true });
     }
     return null; // other /api/account/orders* routes are handled by account.js

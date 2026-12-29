@@ -6,7 +6,8 @@
     { "name": "comm.js", "type": "esm", "path": "./panel/comm.js" },
     { "name": "identity.js", "type": "esm", "path": "./panel/identity.js" },
     { "name": "account.js", "type": "esm", "path": "./panel/account.js" },
-    { "name": "commerce.js", "type": "esm", "path": "./panel/commerce.js" }
+    { "name": "commerce.js", "type": "esm", "path": "./panel/commerce.js" },
+    { "name": "push.js", "type": "esm", "path": "./panel/push.js" }
   ],
   "assetsDirectory": "./panel/public",
   "spa": true
