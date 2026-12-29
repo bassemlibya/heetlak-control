@@ -14,3 +14,6 @@ dist/
 panel/.wrangler/
 panel/.dev.vars
 .recover-token
+
+backups/
+.secrets_tmp/
