@@ -28,7 +28,7 @@ const S = {
     commTab: 'inbox', commFilter: 'all', commSearch: '', notifFilter: 'all', commStaff: [],
     d1Users: null, d1Total: 0, d1Search: '', d1Role: '', d1Status: '', d1Sort: 'created_at', d1Order: 'desc',
     d1Offset: 0, d1Limit: 20, d1Detail: null,
-    groups: {}, searchOpen: false, searchQ: '', notifOpen: false, profileOpen: false,
+    groups: {}, searchOpen: false, searchQ: '', notifOpen: false, profileOpen: false, adminCats: null,
   },
   campaigns: null,
   campForm: { title: '', image: '', status: 'draft', priority: 0, start_at: '', end_at: '', city_id: 'all', focus_position: 'center' },
@@ -361,6 +361,16 @@ async function loadD1Users(quiet) {
     const inp = document.getElementById('d1Search');
     if (inp && document.activeElement !== inp) { inp.focus(); try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch {} }
   }
+}
+async function loadAdminCats(quiet) {
+  try {
+    const r = await api('/categories/all');
+    S.ui.adminCats = r.categories || [];
+  } catch (e) {
+    S.ui.adminCats = [];
+    if (!quiet) showToast(errText(e), 'err');
+  }
+  if (S.boot === 'app') render();
 }
 async function loadD1User(id) {
   try {

@@ -4,7 +4,8 @@
   "modules": [
     { "name": "worker.js", "type": "esm", "path": "./panel/worker.js" },
     { "name": "comm.js", "type": "esm", "path": "./panel/comm.js" },
-    { "name": "identity.js", "type": "esm", "path": "./panel/identity.js" }
+    { "name": "identity.js", "type": "esm", "path": "./panel/identity.js" },
+    { "name": "account.js", "type": "esm", "path": "./panel/account.js" }
   ],
   "assetsDirectory": "./panel/public",
   "spa": true

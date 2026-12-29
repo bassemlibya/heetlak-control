@@ -1,0 +1,930 @@
+/* HEETLAK — Commerce core (same Worker + D1 as identity & account).
+ * Single source of truth for catalog, orders, drivers, notifications and fees.
+ * Customer endpoints use the identity session (hi_sid); admin endpoints use the panel session (hc_sid).
+ */
+'use strict';
+import * as ID from './identity.js';
+
+const now = () => Date.now();
+const uid = (p) => (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const enc = new TextEncoder();
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const sha256 = async (s) => hex(await crypto.subtle.digest('SHA-256', enc.encode(s)));
+
+function json(data, status, extra) {
+  return new Response(JSON.stringify(data), {
+    status: status || 200,
+    headers: Object.assign({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }, extra || {}),
+  });
+}
+function allowedOrigin(request) {
+  const o = request.headers.get('origin') || '';
+  if (!o) return '';
+  try {
+    const h = new URL(o).hostname.toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1') return o;
+    if (h === 'haoma.ly' || h.endsWith('.haoma.ly')) return o;
+    if (h.endsWith('.freebuff.site')) return o;
+  } catch (e) {}
+  return '';
+}
+function cors(request) {
+  return { 'access-control-allow-origin': allowedOrigin(request), 'access-control-allow-credentials': 'true', vary: 'origin' };
+}
+function writeOriginOk(request) {
+  const site = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+  if (site === 'same-origin') return true;
+  if (allowedOrigin(request)) return true;
+  if (!request.headers.get('origin')) return true;
+  return false;
+}
+function corsJson(request, data, status) { return json(data, status || 200, cors(request)); }
+function originOkPanel(request) {
+  const site = request.headers.get('sec-fetch-site');
+  if (site === 'same-origin') return true;
+  if (site && site !== 'none') return false;
+  const origin = request.headers.get('origin');
+  if (origin) {
+    let oh;
+    try { oh = new URL(origin).host.toLowerCase(); } catch { return false; }
+    const hosts = new Set([new URL(request.url).host.toLowerCase()]);
+    const hh = request.headers.get('host');
+    if (hh) hosts.add(hh.toLowerCase());
+    const xf = request.headers.get('x-forwarded-host');
+    if (xf) hosts.add(xf.split(',')[0].trim().toLowerCase());
+    if (!hosts.has(oh)) return false;
+  }
+  return true;
+}
+async function readBody(request) {
+  const len = +(request.headers.get('content-length') || 0);
+  if (len > 300 * 1024) return { error: 'too_large' };
+  const text = await request.text();
+  if (text.length > 300 * 1024) return { error: 'too_large' };
+  if (!text) return { body: {} };
+  try {
+    const b = JSON.parse(text);
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'bad_request' };
+    return { body: b };
+  } catch (e) { return { error: 'bad_request' }; }
+}
+const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const intIn = (v, min, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= min && n <= max ? n : null; };
+
+export const ORDER_STATUSES = ['pending', 'confirmed', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'];
+const ACTIVE = ['pending', 'confirmed', 'preparing', 'out_for_delivery'];
+
+/* ---------- schema (idempotent, additive only) ---------- */
+export async function ensureCommerceSchema(env) {
+  const alters = [
+    "ALTER TABLE businesses ADD COLUMN eta TEXT NOT NULL DEFAULT '30–45'",
+    "ALTER TABLE businesses ADD COLUMN icon TEXT NOT NULL DEFAULT 'store'",
+    'ALTER TABLE businesses ADD COLUMN delivery_fee INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE businesses ADD COLUMN is_open INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE businesses ADD COLUMN rating REAL NOT NULL DEFAULT 0',
+    "ALTER TABLE businesses ADD COLUMN phone TEXT NOT NULL DEFAULT ''",
+    'ALTER TABLE customer_orders ADD COLUMN driver_user_id TEXT',
+    'ALTER TABLE customer_orders ADD COLUMN discount INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN commission INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN courier_share INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN rejection_reason TEXT',
+    'ALTER TABLE customer_order_items ADD COLUMN product_id TEXT',
+    'ALTER TABLE customer_order_items ADD COLUMN note TEXT',
+    'ALTER TABLE businesses ADD COLUMN lat REAL',
+    'ALTER TABLE businesses ADD COLUMN lng REAL',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_lat REAL',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_lng REAL',
+    'ALTER TABLE customer_orders ADD COLUMN group_id TEXT',
+  ];
+  for (const sql of alters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS products (
+      id TEXT PRIMARY KEY, business_id TEXT NOT NULL, name_ar TEXT NOT NULL, name_en TEXT,
+      description TEXT, price INTEGER NOT NULL DEFAULT 0, category TEXT NOT NULL DEFAULT '',
+      rx INTEGER NOT NULL DEFAULT 0, available INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_products_business ON products(business_id, available)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, type TEXT NOT NULL, title_ar TEXT, title_en TEXT,
+      body_ar TEXT, body_en TEXT, order_id TEXT, channel TEXT NOT NULL DEFAULT 'inapp',
+      status TEXT NOT NULL DEFAULT 'sent', read_at INTEGER, created_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS coupons (
+      code TEXT PRIMARY KEY, type TEXT NOT NULL, value INTEGER NOT NULL, min_order INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1, expires_at INTEGER, created_at INTEGER NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS idempotency_keys (
+      user_id TEXT NOT NULL, key TEXT NOT NULL, order_id TEXT, created_at INTEGER NOT NULL, PRIMARY KEY (user_id, key))`),
+  ]);
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS driver_locations (
+      user_id TEXT PRIMARY KEY, lat REAL NOT NULL, lng REAL NOT NULL, speed REAL, heading REAL,
+      accuracy REAL, status TEXT NOT NULL DEFAULT 'available', updated_at INTEGER NOT NULL)`),
+  ]);
+  // Default settings once.
+  const defs = {
+    service_fee: 1000,
+    commission_pct: 10,
+    courier_share_pct: 80,
+    payment_methods: ['cash', 'bank', 'wallet'],
+    cities: {
+      tri: { ar: 'طرابلس', en: 'Tripoli', on: 1, base: 3000, km: 700 },
+      ben: { ar: 'بنغازي', en: 'Benghazi', on: 1, base: 3500, km: 800 },
+      mis: { ar: 'مصراتة', en: 'Misrata', on: 1, base: 3000, km: 700 },
+      zaw: { ar: 'الزاوية', en: 'Zawiya', on: 1, base: 3000, km: 700 },
+      sab: { ar: 'سبها', en: 'Sabha', on: 1, base: 4000, km: 900 },
+    },
+  };
+  for (const [k, v] of Object.entries(defs)) {
+    try { await env.DB.prepare('INSERT OR IGNORE INTO app_settings (key,value,updated_at) VALUES (?,?,?)').bind(k, JSON.stringify(v), now()).run(); } catch (e) {}
+  }
+  try { await env.DB.prepare("INSERT OR IGNORE INTO coupons (code,type,value,min_order,active,created_at) VALUES ('WELCOME','fixed',5000,0,1,?)").bind(now()).run(); } catch (e) {}
+  try { await env.DB.prepare("INSERT OR IGNORE INTO coupons (code,type,value,min_order,active,created_at) VALUES ('HEETLAK10','percent',10,0,1,?)").bind(now()).run(); } catch (e) {}
+}
+
+export async function getSettings(env) {
+  const rows = await env.DB.prepare('SELECT key, value FROM app_settings').all();
+  const out = {};
+  for (const r of rows.results || []) { try { out[r.key] = JSON.parse(r.value); } catch (e) { out[r.key] = r.value; } }
+  return out;
+}
+
+/* ---------- notifications ---------- */
+export async function notify(env, userId, type, titleAr, titleEn, bodyAr, bodyEn, orderId) {
+  if (!userId) return;
+  try {
+    await env.DB.prepare('INSERT INTO notifications (id,user_id,type,title_ar,title_en,body_ar,body_en,order_id,channel,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(uid('nt'), userId, type, titleAr || '', titleEn || titleAr || '', bodyAr || '', bodyEn || bodyAr || '', orderId || null, 'inapp', 'sent', now()).run();
+  } catch (e) { console.error('notify err', e && e.message); }
+}
+
+/* ---------- catalog ---------- */
+async function catalog(env) {
+  const bs = await env.DB.prepare("SELECT * FROM businesses WHERE status = 'active' ORDER BY created_at ASC").all();
+  const ps = await env.DB.prepare('SELECT * FROM products WHERE available = 1 ORDER BY sort ASC, created_at ASC').all();
+  const byBiz = {};
+  for (const p of ps.results || []) (byBiz[p.business_id] = byBiz[p.business_id] || []).push(p);
+  return (bs.results || []).map((b) => ({
+    id: b.id, business_id: b.id, type: b.type, name_ar: b.name_ar, name_en: b.name_en || b.name_ar,
+    city: b.city || '', eta: b.eta || '30–45', icon: b.icon || 'store', is_open: b.is_open ? 1 : 0,
+    delivery_fee: b.delivery_fee || 0, rating: b.rating || 0, phone: b.phone || '',
+    products: byBiz[b.id] || [],
+  }));
+}
+
+async function adminProducts(env, businessId) {
+  if (businessId) {
+    const rows = await env.DB.prepare('SELECT * FROM products WHERE business_id = ? ORDER BY sort ASC, created_at ASC').bind(businessId).all();
+    return rows.results || [];
+  }
+  const rows = await env.DB.prepare('SELECT * FROM products ORDER BY business_id, sort ASC, created_at ASC LIMIT 2000').all();
+  return rows.results || [];
+}
+
+/* ---------- pricing ---------- */
+async function priceCart(env, storeId, itemsIn) {
+  const settings = await getSettings(env);
+  const store = await env.DB.prepare("SELECT * FROM businesses WHERE id = ? AND status = 'active'").bind(storeId).first();
+  if (!store) return { error: 'store_not_found' };
+  if (!store.is_open) return { error: 'store_closed' };
+  if (!Array.isArray(itemsIn) || !itemsIn.length) return { error: 'items_required' };
+  if (itemsIn.length > 60) return { error: 'too_many_items' };
+  const ids = [...new Set(itemsIn.map((x) => str(x && x.product_id, 60)).filter(Boolean))];
+  if (!ids.length) return { error: 'items_required' };
+  const ph = ids.map(() => '?').join(',');
+  const rows = await env.DB.prepare('SELECT * FROM products WHERE id IN (' + ph + ')').bind(...ids).all();
+  const byId = {};
+  for (const p of rows.results || []) byId[p.id] = p;
+  const merged = {};
+  for (const it of itemsIn) {
+    const pid = str(it && it.product_id, 60);
+    const qty = intIn(it && it.qty, 1, 999);
+    if (!pid || qty === null) return { error: 'bad_item' };
+    const p = byId[pid];
+    if (!p || p.business_id !== store.id || !p.available) return { error: 'product_unavailable', product_id: pid };
+    merged[pid] = (merged[pid] || 0) + qty;
+  }
+  const items = Object.entries(merged).map(([pid, qty]) => {
+    const p = byId[pid];
+    return { product_id: p.id, name_ar: p.name_ar, name_en: p.name_en || p.name_ar, qty, unit_price: p.price, rx: p.rx ? 1 : 0 };
+  });
+  const subtotal = items.reduce((a, i) => a + i.qty * i.unit_price, 0);
+  const cityKey = String(store.city || 'tri');
+  const city = (settings.cities || {})[cityKey] || (settings.cities || {}).tri || { base: 3000, km: 700 };
+  const delivery_fee = Math.max(0, store.delivery_fee || city.base || 0);
+  const service_fee = Math.max(0, Number(settings.service_fee) || 0);
+  return { store, settings, items, subtotal, delivery_fee, service_fee, city: cityKey, cityName: city.en || cityKey };
+}
+
+async function couponDiscount(env, code, subtotal) {
+  const c = str(code, 30).toUpperCase();
+  if (!c) return { code: null, discount: 0 };
+  const row = await env.DB.prepare('SELECT * FROM coupons WHERE code = ? AND active = 1').bind(c).first();
+  if (!row) return { error: 'bad_coupon' };
+  if (row.expires_at && row.expires_at < now()) return { error: 'bad_coupon' };
+  if (subtotal < (row.min_order || 0)) return { error: 'coupon_min_order' };
+  const disc = row.type === 'percent' ? Math.round(subtotal * row.value / 100) : Math.min(subtotal, row.value);
+  return { code: row.code, discount: Math.max(0, disc) };
+}
+
+async function walletBalance(env, userId) {
+  const r = await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) AS bal FROM customer_wallet_transactions WHERE user_id = ? AND status = 'completed'").bind(userId).first();
+  return Number(r && r.bal) || 0;
+}
+
+async function orderFull(env, id) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
+  if (!o) return null;
+  const items = await env.DB.prepare('SELECT id, name_ar, name_en, qty, unit_price, product_id, note FROM customer_order_items WHERE order_id = ? ORDER BY rowid').bind(id).all();
+  const events = await env.DB.prepare('SELECT status, note, ts FROM customer_order_events WHERE order_id = ? ORDER BY ts ASC, rowid ASC').bind(id).all();
+  return { order: o, items: items.results || [], events: events.results || [] };
+}
+
+async function addEvent(env, orderId, status, note) {
+  await env.DB.prepare('INSERT INTO customer_order_events (id,order_id,status,note,ts) VALUES (?,?,?,?,?)').bind(uid('oe'), orderId, status, note || '', now()).run();
+}
+
+export async function createOrder(request, env, session, body) {
+  const U = session.userId;
+  const idem = str(request.headers.get('idempotency-key') || (body && body.idempotency_key) || '', 80);
+  if (idem) {
+    const hit = await env.DB.prepare('SELECT order_id FROM idempotency_keys WHERE user_id = ? AND key = ?').bind(U, idem).first();
+    if (hit && hit.order_id) return { existing: await orderFull(env, hit.order_id) };
+  }
+  const p = body || {};
+  const priced = await priceCart(env, str(p.store_id, 60), p.items);
+  if (priced.error) return priced;
+  const { store, settings, items, subtotal, delivery_fee, service_fee, city } = priced;
+  const payMethods = Array.isArray(settings.payment_methods) ? settings.payment_methods : ['cash'];
+  const pay = ['cash', 'bank', 'wal', 'wallet'].includes(p.payment_method) ? (p.payment_method === 'wallet' ? 'wal' : p.payment_method) : 'cash';
+  if (!payMethods.includes(pay)) return { error: 'payment_method_disabled' };
+  const cp = await couponDiscount(env, p.coupon, subtotal);
+  if (cp.error) return cp;
+  const discount = cp.discount || 0;
+  const total = subtotal + delivery_fee + service_fee - discount;
+  if (total < 0) return { error: 'bad_total' };
+  // Address: server loads it from the owner's saved addresses when an id is given.
+  let address_id = null, address_text = str(p.address_text, 300);
+  if (p.address_id) {
+    const ad = await env.DB.prepare('SELECT * FROM customer_addresses WHERE id = ? AND user_id = ?').bind(str(p.address_id, 60), U).first();
+    if (!ad) return { error: 'bad_address' };
+    address_id = ad.id;
+    if (!address_text) address_text = [ad.area, ad.street, ad.details].filter(Boolean).join(', ');
+  }
+  if (!address_text) return { error: 'address_required' };
+  const dlat = Number.isFinite(+p.lat) ? +p.lat : null;
+  const dlng = Number.isFinite(+p.lng) ? +p.lng : null;
+  const ts = now();
+  const id = 'HL' + ts.toString(36).toUpperCase() + Math.random().toString(36).slice(2, 4).toUpperCase();
+  let payment_status = pay === 'bank' ? 'pending_review' : pay === 'cash' ? 'cod' : 'pending';
+  if (pay === 'wal') {
+    const bal = await walletBalance(env, U);
+    if (bal < total) return { error: 'insufficient_balance' };
+  }
+  if (pay === 'wal') payment_status = 'paid';
+  if (pay === 'wal') {
+    await env.DB.prepare('INSERT INTO customer_wallet_transactions (id,user_id,ref,kind,direction,amount,status,method,order_id,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(uid('wt'), U, 'PAY-' + id, 'order_payment', 'debit', total, 'completed', 'wal', id, 'Order payment ' + id, ts, ts).run();
+  }
+  const groupId = str(p.group_id, 60) || null;
+  await env.DB.prepare(`INSERT INTO customer_orders (id,user_id,store_id,store_name,store_type,status,payment_method,payment_status,subtotal,delivery_fee,service_fee,discount,total,currency,address_id,address_text,city,notes,delivery_lat,delivery_lng,group_id,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(id, U, store.id, store.name_ar, store.type || 'ret', 'pending', pay, payment_status, subtotal, delivery_fee, service_fee, discount, total, 'LYD', address_id, address_text, city, str(p.notes, 300), dlat, dlng, groupId, ts, ts).run();
+  for (const i of items) {
+    await env.DB.prepare('INSERT INTO customer_order_items (id,order_id,product_id,name_ar,name_en,qty,unit_price) VALUES (?,?,?,?,?,?,?)').bind(uid('oi'), id, i.product_id, i.name_ar, i.name_en, i.qty, i.unit_price).run();
+  }
+  await addEvent(env, id, 'pending', 'order_created');
+  if (idem) { try { await env.DB.prepare('INSERT OR IGNORE INTO idempotency_keys (user_id,key,order_id,created_at) VALUES (?,?,?,?)').bind(U, idem, id, ts).run(); } catch (e) {} }
+  await ID.identityAudit(env, 'user', U, 'order_created', 'order', id, null, JSON.stringify({ total, payment_method: pay, items: items.length, store_id: store.id }), 'commerce');
+  await notify(env, U, 'order_created', 'تم استلام طلبك', 'Order received', `طلبك #${id} من ${store.name_ar} قيد المراجعة.`, `Your order #${id} from ${store.name_en || store.name_ar} is awaiting confirmation.`, id);
+  if (store.owner_user_id) {
+    await notify(env, store.owner_user_id, 'new_order', 'طلب جديد', 'New order', `وصلك طلب جديد #${id}.`, `You received a new order #${id}.`, id);
+  }
+  return { created: await orderFull(env, id) };
+}
+
+/* ---------- admin: orders ---------- */
+const NEXT = {
+  pending: { accept: 'confirmed', reject: 'cancelled' },
+  confirmed: { prepare: 'preparing', cancel: 'cancelled' },
+  preparing: { out: 'out_for_delivery', cancel: 'cancelled' },
+  out_for_delivery: { deliver: 'delivered' },
+};
+const ACT_LABEL = {
+  accept: ['قبول الطلب', 'Order accepted'], reject: ['رفض الطلب', 'Order rejected'], prepare: ['بدء التجهيز', 'Preparing order'],
+  out: ['الطلب في الطريق', 'Out for delivery'], deliver: ['تم التسليم', 'Order delivered'], cancel: ['إلغاء الطلب', 'Order cancelled'],
+};
+
+export async function adminOrderAction(env, admin, id, action, p) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
+  if (!o) return { error: 'not_found' };
+  if (o.status === 'delivered' || o.status === 'cancelled') return { error: 'order_locked' };
+  const next = NEXT[o.status] && NEXT[o.status][action];
+  if (!next) return { error: 'invalid_transition' };
+  if ((action === 'reject' || action === 'cancel') && str(p && p.reason, 200).length < 2) return { error: 'reason_required' };
+  if (action === 'deliver' && !o.driver_user_id) return { error: 'driver_required' };
+  const ts = now();
+  const reason = str(p && p.reason, 200);
+  let payStatus = o.payment_status;
+  if (next === 'cancelled' && o.payment_status === 'paid') {
+    // Refund to wallet is recorded as pending for finance follow-up (no silent money movement).
+    await env.DB.prepare('INSERT INTO customer_wallet_transactions (id,user_id,ref,kind,direction,amount,status,method,order_id,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(uid('wt'), o.user_id, 'REF-' + o.id, 'refund', 'credit', o.total, 'pending', o.payment_method, o.id, 'Refund for order ' + o.id, ts, ts).run();
+    payStatus = 'refund_pending';
+  }
+  let commission = o.commission || 0, courierShare = o.courier_share || 0;
+  if (next === 'delivered') {
+    const s = await getSettings(env);
+    commission = Math.round((o.subtotal * (Number(s.commission_pct) || 0)) / 100);
+    courierShare = Math.round((o.delivery_fee * (Number(s.courier_share_pct) || 0)) / 100);
+  }
+  await env.DB.prepare('UPDATE customer_orders SET status = ?, payment_status = ?, rejection_reason = ?, commission = ?, courier_share = ?, cancelled_at = ?, cancel_reason = ?, updated_at = ? WHERE id = ?')
+    .bind(next, payStatus, next === 'cancelled' ? reason : o.rejection_reason, commission, courierShare, next === 'cancelled' ? ts : o.cancelled_at, next === 'cancelled' ? (reason || 'admin_cancelled') : o.cancel_reason, ts, id).run();
+  await addEvent(env, id, next, action + (reason ? ': ' + reason : ''));
+  await ID.identityAudit(env, 'admin', admin.email, 'order_' + action, 'order', id, o.status, next, 'commerce');
+  const lab = ACT_LABEL[action] || [action, action];
+  const bodyAr = `طلبك #${id}: ${lab[0]}${reason ? ' — ' + reason : ''}.`;
+  const bodyEn = `Your order #${id}: ${lab[1]}${reason ? ' — ' + reason : ''}.`;
+  await notify(env, o.user_id, 'order_' + next, lab[0], lab[1], bodyAr, bodyEn, id);
+  if (next === 'delivered' && o.driver_user_id) {
+    await notify(env, o.driver_user_id, 'delivery_completed', 'اكتمل التسليم', 'Delivery completed', `أكملت توصيل الطلب #${id}.`, `You completed delivery of order #${id}.`, id);
+  }
+  return { ok: true, status: next };
+}
+
+export async function adminAssignDriver(env, admin, id, driverId) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
+  if (!o) return { error: 'not_found' };
+  if (!['confirmed', 'preparing', 'out_for_delivery'].includes(o.status)) return { error: 'assign_not_allowed' };
+  const did = str(driverId, 80);
+  const drv = await env.DB.prepare("SELECT u.id, u.name, u.phone FROM users u JOIN user_roles r ON r.user_id = u.id WHERE u.id = ? AND r.role_code = 'DRIVER' AND r.status = 'active' AND u.status = 'active'").bind(did).first();
+  if (!drv) return { error: 'driver_not_found' };
+  await env.DB.prepare('UPDATE customer_orders SET driver_user_id = ?, driver_name = ?, driver_phone = ?, updated_at = ? WHERE id = ?').bind(drv.id, drv.name, drv.phone, now(), id).run();
+  await addEvent(env, id, o.status, 'driver_assigned: ' + drv.name);
+  await ID.identityAudit(env, 'admin', admin.email, 'order_driver_assigned', 'order', id, o.driver_user_id || null, drv.id, 'commerce');
+  await notify(env, o.user_id, 'driver_assigned', 'تم تعيين مندوب', 'Courier assigned', `تم تعيين ${drv.name} لتوصيل طلبك #${id}.`, `${drv.name} was assigned to deliver your order #${id}.`, id);
+  await notify(env, drv.id, 'new_delivery', 'مهمة توصيل جديدة', 'New delivery', `تم إسناد الطلب #${id} إليك.`, `Order #${id} was assigned to you.`, id);
+  return { ok: true, driver: { id: drv.id, name: drv.name, phone: drv.phone } };
+}
+
+export async function adminRefundOrder(env, admin, id) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
+  if (!o) return { error: 'not_found' };
+  if (o.payment_status !== 'paid') return { error: 'invalid_transition' };
+  const ts = now();
+  await env.DB.prepare("UPDATE customer_orders SET payment_status = 'refunded', updated_at = ? WHERE id = ?").bind(ts, id).run();
+  await env.DB.prepare('INSERT INTO customer_wallet_transactions (id,user_id,ref,kind,direction,amount,status,method,order_id,description,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(uid('wt'), o.user_id, 'REF-' + id, 'refund', 'credit', o.total, 'completed', o.payment_method, id, 'Refund for order ' + id, ts, ts).run();
+  await ID.identityAudit(env, 'admin', admin.email, 'order_refunded', 'order', id, 'paid', 'refunded', 'commerce');
+  await notify(env, o.user_id, 'payment_refunded', 'تم استرداد مبلغ الطلب', 'Order refunded', `أُضيف مبلغ الطلب #${id} إلى محفظتك.`, `The amount of order #${id} was added to your wallet.`, id);
+  return { ok: true };
+}
+
+export async function adminVerifyPayment(env, admin, id) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
+  if (!o) return { error: 'not_found' };
+  if (o.payment_status !== 'pending_review' && o.payment_status !== 'pending') return { error: 'invalid_transition' };
+  await env.DB.prepare("UPDATE customer_orders SET payment_status = 'paid', updated_at = ? WHERE id = ?").bind(now(), id).run();
+  await ID.identityAudit(env, 'admin', admin.email, 'payment_verified', 'order', id, o.payment_status, 'paid', 'commerce');
+  await notify(env, o.user_id, 'payment_confirmed', 'تم تأكيد الدفع', 'Payment confirmed', `تم تأكيد دفع الطلب #${id}.`, `Payment for order #${id} was confirmed.`, id);
+  return { ok: true };
+}
+
+export async function adminCancelAndRefund(env, admin, id) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
+  if (!o) return { error: 'not_found' };
+  if (o.payment_status !== 'paid') return { error: 'invalid_transition' };
+  const ts = now();
+  await env.DB.prepare('UPDATE customer_wallet_transactions SET status = ?, updated_at = ? WHERE order_id = ? AND kind = ? AND status = ?').bind('completed', ts, id, 'refund', 'pending').run();
+  await env.DB.prepare("UPDATE customer_orders SET payment_status = 'refunded', updated_at = ? WHERE id = ?").bind(ts, id).run();
+  await ID.identityAudit(env, 'admin', admin.email, 'refund_completed', 'order', id, 'refund_pending', 'refunded', 'commerce');
+  await notify(env, o.user_id, 'payment_refunded', 'اكتمل استرداد المبلغ', 'Refund completed', `أُضيف مبلغ الطلب #${id} إلى محفظتك.`, `The amount of order #${id} was added to your wallet.`, id);
+  return { ok: true };
+}
+
+/* ---------- admin: drivers ---------- */
+async function listDrivers(env) {
+  const rows = await env.DB.prepare("SELECT u.id, u.name, u.phone, u.haoma_id, (SELECT COUNT(*) FROM customer_orders o WHERE o.driver_user_id = u.id AND o.status = 'out_for_delivery') AS active_orders, (SELECT COUNT(*) FROM customer_orders o WHERE o.driver_user_id = u.id AND o.status = 'delivered') AS delivered FROM users u JOIN user_roles r ON r.user_id = u.id WHERE r.role_code = 'DRIVER' AND r.status = 'active' AND u.status = 'active' ORDER BY u.name").all();
+  return rows.results || [];
+}
+
+/* ---------- admin panel state (legacy panel shape from D1) ---------- */
+export async function buildPanelState(env, admin) {
+  const settings = await getSettings(env);
+  const orders = await env.DB.prepare('SELECT * FROM customer_orders ORDER BY created_at DESC LIMIT 500').all();
+  const oRows = orders.results || [];
+  const items = oRows.length ? await env.DB.prepare('SELECT * FROM customer_order_items WHERE order_id IN (SELECT id FROM customer_orders ORDER BY created_at DESC LIMIT 500) ORDER BY rowid').all() : { results: [] };
+  const evs = oRows.length ? await env.DB.prepare('SELECT * FROM customer_order_events WHERE order_id IN (SELECT id FROM customer_orders ORDER BY created_at DESC LIMIT 500) ORDER BY ts ASC, rowid ASC').all() : { results: [] };
+  const byOrder = {}, byOrderEv = {};
+  for (const i of items.results || []) (byOrder[i.order_id] = byOrder[i.order_id] || []).push(i);
+  for (const e of evs.results || []) (byOrderEv[e.order_id] = byOrderEv[e.order_id] || []).push(e);
+  const urows = await env.DB.prepare('SELECT id, haoma_id, phone, name, email, status, created_at FROM users ORDER BY created_at DESC LIMIT 500').all();
+  const rrows = await env.DB.prepare("SELECT user_id, role_code FROM user_roles WHERE status = 'active'").all();
+  const roleMap = {};
+  for (const r of rrows.results || []) (roleMap[r.user_id] = roleMap[r.user_id] || []).push(r.role_code);
+  const CODE = { CUSTOMER: 'c', DRIVER: 'k', MERCHANT: 'm', BUSINESS_OWNER: 'm', STORE_MANAGER: 'm', EMPLOYEE: 'm', ADMIN: 'a', SYSTEM_OWNER: 'a' };
+  const accounts = (urows.results || []).map((u) => ({
+    id: u.id, name: u.name, nm: u.name, phone: u.phone, haoma_id: u.haoma_id, status: u.status,
+    roles: [...new Set(['c', ...(roleMap[u.id] || []).map((r) => CODE[r]).filter(Boolean)])],
+    biz: [],
+  }));
+  const brows = await env.DB.prepare('SELECT * FROM businesses ORDER BY created_at DESC LIMIT 500').all();
+  const businesses = (brows.results || []).map((b) => ({ id: b.id, ty: b.type, ar: b.name_ar, en: b.name_en || b.name_ar, city: b.city || 'tri', eta: b.eta, open: b.is_open ? 1 : 0, owner_user_id: b.owner_user_id, status: b.status }));
+  const accById = Object.fromEntries(accounts.map((a) => [a.id, a]));
+  const bizById = Object.fromEntries(businesses.map((b) => [b.id, b]));
+  const ST = { pending: 0, confirmed: 0, preparing: 1, out_for_delivery: 2, delivered: 3, cancelled: 3 };
+  const out = oRows.map((o) => {
+    const its = byOrder[o.id] || [];
+    const subTotal = its.reduce((a, i) => a + i.qty * i.unit_price, 0);
+    const b = bizById[o.store_id];
+    return {
+      id: o.id, ts: o.created_at, city: o.city || 'tri', area: '', address: o.address_text || '', customerId: o.user_id,
+      customer: (accById[o.user_id] || {}).name || '', pay: o.payment_method === 'wal' ? 'wal' : o.payment_method,
+      ps: o.payment_status === 'refund_pending' ? 'paid' : o.payment_status, rcv: o.payment_status === 'pending_review' ? 'pending' : null,
+      total: o.total, status: o.status, cancelled: o.status === 'cancelled', rejection: o.rejection_reason || '', cancelReason: o.cancel_reason || '',
+      commission: o.commission || 0, courierShare: o.courier_share || 0, discount: o.discount || 0, driverId: o.driver_user_id || null, driverName: o.driver_name || '', driverPhone: o.driver_phone || '',
+      subs: [{
+        idx: 0, bizId: o.store_id, bizTy: o.store_type || (b ? b.ty : 'ret'),
+        lines: its.map((i) => ({ ar: i.name_ar, en: i.name_en || i.name_ar, q: i.qty, price: i.unit_price })),
+        subTotal, fee: o.delivery_fee, st: ST[o.status] == null ? 0 : ST[o.status], courierId: o.driver_user_id || null,
+        ready: ['preparing', 'out_for_delivery', 'delivered'].includes(o.status) ? 1 : 0, flags: o.status === 'cancelled' ? ['cancelled'] : [],
+        readyAt: null, assignedAt: null, arrive: null, pickup: null, delivery: null, deliveredAt: o.status === 'delivered' ? o.updated_at : null, closedAt: null, track: [],
+      }],
+      events: (byOrderEv[o.id] || []).map((e) => ({ status: e.status, note: e.note, ts: e.ts })),
+      storeName: o.store_name, storeId: o.store_id,
+    };
+  });
+  // Store owners' businesses list for account cards.
+  for (const b of businesses) { if (accById[b.owner_user_id]) accById[b.owner_user_id].biz.push(b.id); }
+  const auditRows = await env.DB.prepare('SELECT * FROM identity_audit ORDER BY ts DESC LIMIT 300').all();
+  const audit = (auditRows.results || []).map((a, i) => ({ seq: i + 1, ts: a.ts, type: a.action, actor: a.actor_id, order: a.target_type === 'order' ? a.target_id : '', sub: null, data: { target: a.target_id }, prev: '', hash: a.hash })).reverse();
+  const notifs = await env.DB.prepare('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 200').all();
+  return {
+    meta: { demo: false, live: true, seededAt: now() },
+    admin,
+    settings: {
+      cities: settings.cities || {},
+      mcom: Number(settings.commission_pct) || 0, ccut: Number(settings.courier_share_pct) || 0, svc: Number(settings.service_fee) || 0,
+      pay: settings.payment_methods || [], pc: {}, trust: { fb: '', rStore: 300, rCust: 500, waitMin: 20, delayMin: 60, speed: 180, accMax: 100 },
+    },
+    accounts, businesses, orders: out,
+    trust: { reports: [], ratings: [], cases: [], audit },
+    reviews: { images: [], prescriptions: [], current: {} },
+    comm: { version: { current: '0.6.0', latest: '0.6.0', updateUrl: '', checkedAt: 0 }, messages: [], notifications: notifs.results || [], rules: [], templates: [], signatures: [], broadcasts: [], queue: [], staff: [] },
+  };
+}
+
+
+/* ---------- live map helpers ---------- */
+async function validateCoords(lat, lng) {
+  const la = Number(lat), ln = Number(lng);
+  if (!Number.isFinite(la) || !Number.isFinite(ln)) return null;
+  if (la < -90 || la > 90 || ln < -180 || ln > 180) return null;
+  return { lat: la, lng: ln };
+}
+
+export async function recordDriverLocation(env, userId, body) {
+  const v = await validateCoords(body && body.lat, body && body.lng);
+  if (!v) return { error: 'bad_coords' };
+  const speed = Number.isFinite(+ (body && body.speed)) ? +body.speed : null;
+  const heading = Number.isFinite(+ (body && body.heading)) ? +body.heading : null;
+  const accuracy = Number.isFinite(+ (body && body.accuracy)) ? +body.accuracy : null;
+  const status = typeof (body && body.status) === 'string' ? String(body.status).slice(0,40) : 'available';
+  const ts = now();
+  await env.DB.prepare('INSERT INTO driver_locations (user_id,lat,lng,speed,heading,accuracy,status,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET lat=excluded.lat,lng=excluded.lng,speed=excluded.speed,heading=excluded.heading,accuracy=excluded.accuracy,status=excluded.status,updated_at=excluded.updated_at')
+    .bind(userId, v.lat, v.lng, speed, heading, accuracy, status, ts).run();
+  return { ok: true, updated_at: ts };
+}
+
+async function liveMapOverview(env) {
+  const drivers = await env.DB.prepare("SELECT COUNT(*) AS n FROM users u JOIN user_roles r ON r.user_id=u.id WHERE r.role_code='DRIVER' AND r.status='active' AND u.status='active'").first();
+  const locs = await env.DB.prepare('SELECT user_id, updated_at FROM driver_locations').all();
+  const nowTs = now();
+  const staleMs = 5 * 60 * 1000;
+  let online = 0, available = 0, inDelivery = 0, offline = 0;
+  const locMap = {};
+  for (const l of (locs.results || [])) locMap[l.user_id] = l;
+  const activeOrders = await env.DB.prepare("SELECT driver_user_id FROM customer_orders WHERE driver_user_id IS NOT NULL AND status='out_for_delivery'").all();
+  const inDelSet = new Set((activeOrders.results || []).map((x) => x.driver_user_id));
+  const drows = await env.DB.prepare("SELECT u.id FROM users u JOIN user_roles r ON r.user_id=u.id WHERE r.role_code='DRIVER' AND r.status='active' AND u.status='active'").all();
+  for (const d of (drows.results || [])) {
+    const l = locMap[d.id];
+    const isOffline = !l || (nowTs - (l.updated_at || 0) > staleMs);
+    if (isOffline) { offline++; continue; }
+    online++;
+    if (inDelSet.has(d.id)) inDelivery++; else available++;
+  }
+  const stores = await env.DB.prepare("SELECT type, COUNT(*) AS n FROM businesses WHERE status='active' GROUP BY type").all();
+  let activeStores = 0, pharmacies = 0;
+  for (const r of (stores.results || [])) { activeStores += Number(r.n) || 0; if (r.type === 'phar') pharmacies += Number(r.n) || 0; }
+  const activeOrdersCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM customer_orders WHERE status IN ('pending','confirmed','preparing','out_for_delivery')").first();
+  const lateThreshold = nowTs - 60 * 60 * 1000;
+  const late = await env.DB.prepare("SELECT COUNT(*) AS n FROM customer_orders WHERE status IN ('pending','confirmed','preparing','out_for_delivery') AND created_at < ?").bind(lateThreshold).first();
+  return {
+    drivers: { total: Number(drivers && drivers.n) || 0, online, available, in_delivery: inDelivery, offline },
+    stores: { active: activeStores, pharmacies },
+    orders: { active: Number(activeOrdersCount && activeOrdersCount.n) || 0, late: Number(late && late.n) || 0 },
+    serverTime: nowTs,
+  };
+}
+
+async function liveMapDrivers(env) {
+  const drows = await env.DB.prepare("SELECT u.id, u.name, u.phone, u.haoma_id FROM users u JOIN user_roles r ON r.user_id = u.id WHERE r.role_code='DRIVER' AND r.status='active' AND u.status='active' ORDER BY u.name").all();
+  const locs = await env.DB.prepare('SELECT * FROM driver_locations').all();
+  const locMap = {};
+  for (const l of (locs.results || [])) locMap[l.user_id] = l;
+  const activeOrders = await env.DB.prepare("SELECT id, driver_user_id, status, store_name FROM customer_orders WHERE driver_user_id IS NOT NULL AND status IN ('confirmed','preparing','out_for_delivery')").all();
+  const orderMap = {};
+  for (const o of (activeOrders.results || [])) orderMap[o.driver_user_id] = o;
+  const nowTs = now();
+  const staleMs = 5 * 60 * 1000;
+  return (drows.results || []).map((d) => {
+    const l = locMap[d.id];
+    const offline = !l || (nowTs - (l.updated_at || 0) > staleMs);
+    const o = orderMap[d.id];
+    let status = 'available';
+    if (offline) status = 'offline';
+    else if (o) {
+      if (o.status === 'out_for_delivery') status = 'en_route_to_customer';
+      else if (o.status === 'preparing') status = 'en_route_to_store';
+      else status = 'receiving_order';
+    }
+    return {
+      id: d.id, name: d.name, phone: d.phone, haoma_id: d.haoma_id,
+      lat: l ? l.lat : null, lng: l ? l.lng : null,
+      speed: l ? l.speed : null, heading: l ? l.heading : null, accuracy: l ? l.accuracy : null,
+      status, last_update: l ? l.updated_at : null,
+      current_order: o ? { id: o.id, status: o.status, store_name: o.store_name } : null,
+    };
+  });
+}
+
+async function liveMapBusinesses(env) {
+  const rows = await env.DB.prepare('SELECT id,type,name_ar,name_en,city,status,is_open,delivery_fee,lat,lng,phone FROM businesses ORDER BY created_at DESC LIMIT 1000').all();
+  return (rows.results || []).map((b) => ({
+    id: b.id, type: b.type, name_ar: b.name_ar, name_en: b.name_en || b.name_ar,
+    city: b.city || '', status: b.status, is_open: b.is_open ? 1 : 0,
+    delivery_fee: b.delivery_fee || 0, phone: b.phone || '',
+    lat: b.lat, lng: b.lng,
+  }));
+}
+
+async function liveMapOrders(env) {
+  const sql = `SELECT o.id, o.status, o.created_at, o.updated_at, o.city, o.address_text, o.store_id, o.store_name, o.store_type,
+    o.driver_user_id, o.driver_name, o.total, o.delivery_lat, o.delivery_lng,
+    b.lat AS store_lat, b.lng AS store_lng, b.type AS biz_type
+    FROM customer_orders o LEFT JOIN businesses b ON b.id = o.store_id
+    WHERE o.status IN ('pending','confirmed','preparing','out_for_delivery')
+    ORDER BY o.created_at DESC LIMIT 300`;
+  const rows = await env.DB.prepare(sql).all();
+  return (rows.results || []).map((o) => ({
+    id: o.id, status: o.status, created_at: o.created_at, updated_at: o.updated_at,
+    city: o.city || '', address: o.address_text || '',
+    store_id: o.store_id, store_name: o.store_name || '', store_type: o.store_type || o.biz_type || '',
+    store_lat: o.store_lat, store_lng: o.store_lng,
+    customer_lat: o.delivery_lat, customer_lng: o.delivery_lng,
+    driver_id: o.driver_user_id || null, driver_name: o.driver_name || '',
+    total: o.total,
+  }));
+}
+
+/* ---------- router ---------- */
+export async function handleCommerceApi(request, env, url, path, method) {
+  const isCatalog = path === '/api/catalog' || path.startsWith('/api/catalog/');
+  const isAdmin = path.startsWith('/api/admin/');
+  const isAccountOrders = path.startsWith('/api/account/orders') || path.startsWith('/api/account/notifications') || path === '/api/account/coupon';
+  const isDriverLoc = path === '/api/driver/location';
+  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc) return null;
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: Object.assign(cors(request), { 'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, idempotency-key', 'access-control-max-age': '86400' }) });
+  }
+  const write = !['GET', 'HEAD'].includes(method);
+
+  if (isCatalog) {
+    if (method !== 'GET') return corsJson(request, { error: 'method_not_allowed' }, 405);
+    const stores = await catalog(env);
+    if (path === '/api/catalog') {
+      const st = await getSettings(env);
+      const config = { service_fee: Number(st.service_fee) || 0, payment_methods: Array.isArray(st.payment_methods) ? st.payment_methods : ['cash'], cities: st.cities || {} };
+      return corsJson(request, { stores, config, serverTime: now() });
+    }
+    const id = decodeURIComponent(path.slice('/api/catalog/'.length));
+    const s = stores.find((x) => x.id === id);
+    if (!s) return corsJson(request, { error: 'not_found' }, 404);
+    return corsJson(request, { store: s, serverTime: now() });
+  }
+
+  if (isDriverLoc) {
+    if (method !== 'POST') return corsJson(request, { error: 'method_not_allowed' }, 405);
+    if (write && !writeOriginOk(request)) return corsJson(request, { error: 'forbidden' }, 403);
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
+    const roles = await ID.activeRoles(env, session.userId);
+    if (!roles.includes('DRIVER')) return corsJson(request, { error: 'forbidden' }, 403);
+    const parsed = await readBody(request);
+    if (parsed.error) return corsJson(request, { error: parsed.error }, 400);
+    const r = await recordDriverLocation(env, session.userId, parsed.body || {});
+    if (r.error) return corsJson(request, { error: r.error }, 400);
+    return corsJson(request, r);
+  }
+
+  if (isAccountOrders) {
+    if (write && !writeOriginOk(request)) return corsJson(request, { error: 'forbidden' }, 403);
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
+    const U = session.userId;
+    const ok = (d, s) => corsJson(request, d, s || 200);
+    if (method === 'POST' && path === '/api/account/orders') {
+      const parsed = await readBody(request);
+      if (parsed.error) return ok({ error: parsed.error }, 400);
+      const r = await createOrder(request, env, session, parsed.body || {});
+      if (r.error) return ok({ error: r.error, product_id: r.product_id }, r.error === 'store_not_found' ? 404 : 400);
+      if (r.existing) return ok(r.existing, 200);
+      return ok(r.created, 201);
+    }
+    if (method === 'POST' && path === '/api/account/coupon') {
+      const parsed = await readBody(request);
+      if (parsed.error) return ok({ error: parsed.error }, 400);
+      const p = parsed.body || {};
+      const priced = await priceCart(env, str(p.store_id, 60), p.items);
+      if (priced.error) return ok({ error: priced.error }, 400);
+      const cp = await couponDiscount(env, p.code, priced.subtotal);
+      if (cp.error) return ok({ error: cp.error }, 400);
+      const total = priced.subtotal + priced.delivery_fee + priced.service_fee - cp.discount;
+      return ok({ coupon: cp.code, discount: cp.discount, subtotal: priced.subtotal, delivery_fee: priced.delivery_fee, service_fee: priced.service_fee, total: Math.max(0, total) });
+    }
+    if (method === 'GET' && path === '/api/account/notifications') {
+      const qs = url.searchParams;
+      let page = parseInt(qs.get('page') || '1', 10); if (!Number.isFinite(page) || page < 1) page = 1;
+      let limit = parseInt(qs.get('limit') || '20', 10); if (!Number.isFinite(limit) || limit < 1) limit = 20; limit = Math.min(50, limit);
+      const tot = await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?').bind(U).first();
+      const unread = await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(U).first();
+      const rows = await env.DB.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?').bind(U, limit, (page - 1) * limit).all();
+      return ok({ notifications: rows.results || [], total: Number(tot && tot.n) || 0, unread: Number(unread && unread.n) || 0, page, limit });
+    }
+    const rm = path.match(/^\/api\/account\/notifications\/([^/]+)\/read$/);
+    if (method === 'POST' && rm) {
+      const id = decodeURIComponent(rm[1]);
+      const ex = await env.DB.prepare('SELECT id FROM notifications WHERE id = ? AND user_id = ?').bind(id, U).first();
+      if (!ex) return ok({ error: 'not_found' }, 404);
+      await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE id = ? AND user_id = ? AND read_at IS NULL').bind(now(), id, U).run();
+      return ok({ ok: true });
+    }
+    if (method === 'POST' && path === '/api/account/notifications/read-all') {
+      await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').bind(now(), U).run();
+      return ok({ ok: true });
+    }
+    return null; // other /api/account/orders* routes are handled by account.js
+  }
+
+  /* ---------- admin ---------- */
+  const token = (() => {
+    const h = request.headers.get('cookie') || '';
+    for (const part of h.split(';')) { const i = part.indexOf('='); if (i > 0 && part.slice(0, i).trim() === 'hc_sid') return part.slice(i + 1).trim(); }
+    return '';
+  })();
+  if (!token) return json({ error: 'unauthorized' }, 401);
+  const th = await sha256(token);
+  const arow = await env.DB.prepare('SELECT s.expires_at, a.id, a.name, a.email, a.role FROM sessions s JOIN admins a ON a.id = s.admin_id WHERE s.token_hash = ?').bind(th).first();
+  if (!arow || arow.expires_at < now()) return json({ error: 'unauthorized' }, 401);
+  const admin = { id: arow.id, name: arow.name, email: arow.email, role: arow.role || 'owner' };
+  if (write && !originOkPanel(request)) return json({ error: 'forbidden' }, 403);
+  const ok = (d, s) => json(d, s || 200);
+
+  if (method === 'GET' && path === '/api/admin/orders') {
+    const qs = url.searchParams;
+    let page = parseInt(qs.get('page') || '1', 10); if (!Number.isFinite(page) || page < 1) page = 1;
+    let limit = parseInt(qs.get('limit') || '20', 10); if (!Number.isFinite(limit) || limit < 1) limit = 20; limit = Math.min(100, limit);
+    const st = qs.get('status') || '';
+    const q = str(qs.get('q') || '', 60);
+    const sortMap = { created_at: 'o.created_at', total: 'o.total', updated_at: 'o.updated_at' };
+    const scol = sortMap[qs.get('sort')] || 'o.created_at';
+    const dir = String(qs.get('order') || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const where = []; const binds = [];
+    if (ORDER_STATUSES.includes(st)) { where.push('o.status = ?'); binds.push(st); }
+    if (q) { where.push('(o.id LIKE ? OR o.store_name LIKE ? OR o.customer_name LIKE ? OR u.phone LIKE ?)'); const like = '%' + q + '%'; binds.push(like, like, like, like); }
+    const w = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const base = ' FROM customer_orders o LEFT JOIN users u ON u.id = o.user_id';
+    const tot = binds.length ? await env.DB.prepare('SELECT COUNT(*) AS n' + base + w).bind(...binds).first() : await env.DB.prepare('SELECT COUNT(*) AS n' + base + w).first();
+    const sql = 'SELECT o.*, u.name AS customer_name, u.phone AS customer_phone' + base + w + ' ORDER BY ' + scol + ' ' + dir + ', o.rowid DESC LIMIT ? OFFSET ?';
+    const rows = binds.length ? await env.DB.prepare(sql).bind(...binds, limit, (page - 1) * limit).all() : await env.DB.prepare(sql).bind(limit, (page - 1) * limit).all();
+    return ok({ orders: rows.results || [], total: Number(tot && tot.n) || 0, page, limit });
+  }
+  const om = path.match(/^\/api\/admin\/orders\/([^/]+)$/);
+  if (method === 'GET' && om) {
+    const r = await orderFull(env, decodeURIComponent(om[1]));
+    if (!r) return ok({ error: 'not_found' }, 404);
+    const cust = await env.DB.prepare('SELECT id, name, phone, haoma_id FROM users WHERE id = ?').bind(r.order.user_id).first();
+    r.customer = cust || null;
+    return ok(r);
+  }
+  const oam = path.match(/^\/api\/admin\/orders\/([^/]+)\/(status|assign|refund|verify-payment|complete-refund)$/);
+  if (method === 'POST' && oam) {
+    const id = decodeURIComponent(oam[1]);
+    const act = oam[2];
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    let r;
+    if (act === 'status') r = await adminOrderAction(env, admin, id, str(p.action, 20), p);
+    else if (act === 'assign') r = await adminAssignDriver(env, admin, id, p.driver_id);
+    else if (act === 'refund') r = await adminRefundOrder(env, admin, id);
+    else if (act === 'verify-payment') r = await adminVerifyPayment(env, admin, id);
+    else r = await adminCancelAndRefund(env, admin, id);
+    if (r.error) return ok({ error: r.error }, r.error === 'not_found' ? 404 : 400);
+    return ok(r);
+  }
+
+  // Stores (businesses) + products
+  if (method === 'GET' && path === '/api/admin/stores') {
+    const rows = await env.DB.prepare('SELECT b.*, (SELECT COUNT(*) FROM products p WHERE p.business_id = b.id) AS products FROM businesses b ORDER BY b.created_at DESC LIMIT 500').all();
+    const stores = rows.results || [];
+    const owners = await env.DB.prepare("SELECT ur.user_id, ur.role_code, u.name, u.phone FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_code IN ('BUSINESS_OWNER','MERCHANT','DRIVER') AND ur.status = 'active'").all();
+    return ok({ stores, owners: owners.results || [] });
+  }
+  if (method === 'POST' && path === '/api/admin/stores') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const type = ['rest', 'groc', 'phar', 'ret', 'hb'].includes(p.type) ? p.type : '';
+    const name_ar = str(p.name_ar, 80);
+    const name_en = str(p.name_en, 80) || name_ar;
+    const owner = str(p.owner_user_id, 80);
+    if (!type || name_ar.length < 2 || !owner) return ok({ error: 'bad_request' }, 400);
+    const r = await ID.createBusiness(env, { type, name_ar, name_en, city: str(p.city, 30) || 'tri', owner_user_id: owner }, admin.email);
+    if (r.error) return ok({ error: r.error }, 400);
+    const fee = intIn(p.delivery_fee, 0, 1000000);
+    const lat = (p.lat === null || p.lat === undefined || p.lat === '') ? null : (Number.isFinite(+p.lat) ? +p.lat : null);
+    const lng = (p.lng === null || p.lng === undefined || p.lng === '') ? null : (Number.isFinite(+p.lng) ? +p.lng : null);
+    await env.DB.prepare('UPDATE businesses SET eta = ?, icon = ?, delivery_fee = ?, phone = ?, is_open = ?, status = ?, lat = ?, lng = ? WHERE id = ?')
+      .bind(str(p.eta, 20) || '30–45', str(p.icon, 20) || 'store', fee === null ? 0 : fee, str(p.phone, 30), p.is_open ? 0 : 1, 'active', lat, lng, r.id).run();
+    return ok({ ok: true, id: r.id });
+  }
+  const sm = path.match(/^\/api\/admin\/stores\/([^/]+)$/);
+  if (sm && (method === 'PUT' || method === 'DELETE')) {
+    const id = decodeURIComponent(sm[1]);
+    const cur = await env.DB.prepare('SELECT * FROM businesses WHERE id = ?').bind(id).first();
+    if (!cur) return ok({ error: 'not_found' }, 404);
+    if (method === 'DELETE') {
+      await env.DB.prepare("UPDATE businesses SET status = 'suspended' WHERE id = ?").bind(id).run();
+      await env.DB.prepare('UPDATE products SET available = 0, updated_at = ? WHERE business_id = ?').bind(now(), id).run();
+      await ID.identityAudit(env, 'admin', admin.email, 'business_suspended', 'business', id, cur.status, 'suspended', 'commerce');
+      return ok({ ok: true });
+    }
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const name_ar = p.name_ar !== undefined ? str(p.name_ar, 80) : cur.name_ar;
+    const name_en = p.name_en !== undefined ? str(p.name_en, 80) : cur.name_en;
+    const type = p.type !== undefined && ['rest', 'groc', 'phar', 'ret', 'hb'].includes(p.type) ? p.type : cur.type;
+    const city = p.city !== undefined ? str(p.city, 30) : cur.city;
+    const status = p.status !== undefined && ['active', 'suspended', 'pending'].includes(p.status) ? p.status : cur.status;
+    const eta = p.eta !== undefined ? str(p.eta, 20) : cur.eta;
+    const fee = p.delivery_fee !== undefined ? intIn(p.delivery_fee, 0, 1000000) : cur.delivery_fee;
+    if (fee === null) return ok({ error: 'bad_fee' }, 400);
+    const is_open = p.is_open !== undefined ? (p.is_open ? 1 : 0) : cur.is_open;
+    const phone = p.phone !== undefined ? str(p.phone, 30) : cur.phone;
+    const lat = p.lat !== undefined ? (p.lat === null || p.lat === '' ? null : (Number.isFinite(+p.lat) ? +p.lat : cur.lat)) : cur.lat;
+    const lng = p.lng !== undefined ? (p.lng === null || p.lng === '' ? null : (Number.isFinite(+p.lng) ? +p.lng : cur.lng)) : cur.lng;
+    if (name_ar.length < 2) return ok({ error: 'name_required' }, 400);
+    await env.DB.prepare('UPDATE businesses SET type=?, name_ar=?, name_en=?, city=?, status=?, eta=?, delivery_fee=?, is_open=?, phone=?, lat=?, lng=? WHERE id=?')
+      .bind(type, name_ar, name_en, city, status, eta, fee, is_open, phone, lat, lng, id).run();
+    await ID.identityAudit(env, 'admin', admin.email, 'business_updated', 'business', id, JSON.stringify({ status: cur.status, is_open: cur.is_open }), JSON.stringify({ status, is_open }), 'commerce');
+    return ok({ ok: true });
+  }
+
+  if (method === 'GET' && path === '/api/admin/products') {
+    return ok({ products: await adminProducts(env, url.searchParams.get('business_id') || '') });
+  }
+  if (method === 'POST' && path === '/api/admin/products') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const bid = str(p.business_id, 60);
+    const name_ar = str(p.name_ar, 120);
+    const price = intIn(p.price, 0, 100000000);
+    if (!bid || name_ar.length < 1 || price === null) return ok({ error: 'bad_request' }, 400);
+    const b = await env.DB.prepare('SELECT id FROM businesses WHERE id = ?').bind(bid).first();
+    if (!b) return ok({ error: 'store_not_found' }, 404);
+    const id = uid('pr'), ts = now();
+    await env.DB.prepare('INSERT INTO products (id,business_id,name_ar,name_en,description,price,category,rx,available,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, bid, name_ar, str(p.name_en, 120) || name_ar, str(p.description, 300), price, str(p.category, 40), p.rx ? 1 : 0, p.available === 0 ? 0 : 1, intIn(p.sort, 0, 10000) || 0, ts, ts).run();
+    await ID.identityAudit(env, 'admin', admin.email, 'product_created', 'product', id, null, JSON.stringify({ business_id: bid, price }), 'commerce');
+    return ok({ ok: true, id }, 201);
+  }
+  const pm = path.match(/^\/api\/admin\/products\/([^/]+)$/);
+  if (pm && (method === 'PUT' || method === 'DELETE')) {
+    const id = decodeURIComponent(pm[1]);
+    const cur = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
+    if (!cur) return ok({ error: 'not_found' }, 404);
+    if (method === 'DELETE') {
+      await env.DB.prepare('UPDATE products SET available = 0, updated_at = ? WHERE id = ?').bind(now(), id).run();
+      await ID.identityAudit(env, 'admin', admin.email, 'product_disabled', 'product', id, cur.available, 0, 'commerce');
+      return ok({ ok: true });
+    }
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const name_ar = p.name_ar !== undefined ? str(p.name_ar, 120) : cur.name_ar;
+    const name_en = p.name_en !== undefined ? str(p.name_en, 120) : cur.name_en;
+    const price = p.price !== undefined ? intIn(p.price, 0, 100000000) : cur.price;
+    const available = p.available !== undefined ? (p.available ? 1 : 0) : cur.available;
+    const rx = p.rx !== undefined ? (p.rx ? 1 : 0) : cur.rx;
+    const sort = p.sort !== undefined ? (intIn(p.sort, 0, 10000) || 0) : cur.sort;
+    if (name_ar.length < 1 || price === null) return ok({ error: 'bad_request' }, 400);
+    await env.DB.prepare('UPDATE products SET name_ar=?, name_en=?, price=?, available=?, rx=?, sort=?, updated_at=? WHERE id=?').bind(name_ar, name_en, price, available, rx, sort, now(), id).run();
+    await ID.identityAudit(env, 'admin', admin.email, 'product_updated', 'product', id, JSON.stringify({ price: cur.price, available: cur.available }), JSON.stringify({ price, available }), 'commerce');
+    return ok({ ok: true });
+  }
+
+  if (method === 'GET' && path === '/api/admin/drivers') return ok({ drivers: await listDrivers(env) });
+  if (method === 'GET' && path === '/api/admin/notifications') {
+    const rows = await env.DB.prepare('SELECT n.*, u.name AS user_name, u.phone AS user_phone FROM notifications n LEFT JOIN users u ON u.id = n.user_id ORDER BY n.created_at DESC LIMIT 200').all();
+    return ok({ notifications: rows.results || [] });
+  }
+  if (method === 'GET' && path === '/api/admin/settings') return ok({ settings: await getSettings(env) });
+  if (method === 'PUT' && path === '/api/admin/settings') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const updates = {};
+    if (p.service_fee !== undefined) { const v = intIn(p.service_fee, 0, 100000); if (v === null) return ok({ error: 'bad_request' }, 400); updates.service_fee = v; }
+    if (p.commission_pct !== undefined) { const v = intIn(p.commission_pct, 0, 100); if (v === null) return ok({ error: 'bad_request' }, 400); updates.commission_pct = v; }
+    if (p.courier_share_pct !== undefined) { const v = intIn(p.courier_share_pct, 0, 100); if (v === null) return ok({ error: 'bad_request' }, 400); updates.courier_share_pct = v; }
+    if (p.payment_methods !== undefined) {
+      const allowed = ['cash', 'bank', 'wal'];
+      if (!Array.isArray(p.payment_methods) || p.payment_methods.some((x) => !allowed.includes(x))) return ok({ error: 'bad_request' }, 400);
+      updates.payment_methods = p.payment_methods;
+    }
+    if (p.cities !== undefined) {
+      if (!p.cities || typeof p.cities !== 'object') return ok({ error: 'bad_request' }, 400);
+      const cur = (await getSettings(env)).cities || {};
+      const cities = {};
+      for (const [k, c] of Object.entries(cur)) {
+        const src = p.cities[k] || c;
+        const base = intIn(src.base, 0, 100000), km = intIn(src.km, 0, 100000);
+        if (base === null || km === null) return ok({ error: 'bad_request' }, 400);
+        cities[k] = { ar: c.ar, en: c.en, on: src.on ? 1 : 0, base, km };
+      }
+      updates.cities = cities;
+    }
+    const ts = now();
+    for (const [k, v] of Object.entries(updates)) {
+      await env.DB.prepare('INSERT INTO app_settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(k, JSON.stringify(v), ts).run();
+    }
+    await ID.identityAudit(env, 'admin', admin.email, 'settings_updated', 'settings', 'app', null, JSON.stringify(updates), 'commerce');
+    return ok({ ok: true, settings: await getSettings(env) });
+  }
+  // Live map endpoints
+  if (method === 'GET' && path === '/api/admin/live-map/overview') {
+    return ok(await liveMapOverview(env));
+  }
+  if (method === 'GET' && path === '/api/admin/live-map/drivers') {
+    return ok({ drivers: await liveMapDrivers(env), serverTime: now() });
+  }
+  if (method === 'GET' && path === '/api/admin/live-map/businesses') {
+    return ok({ businesses: await liveMapBusinesses(env), serverTime: now() });
+  }
+  if (method === 'GET' && path === '/api/admin/live-map/orders') {
+    return ok({ orders: await liveMapOrders(env), serverTime: now() });
+  }
+  if (method === 'GET' && path === '/api/admin/live-map/stream') {
+    const enc = new TextEncoder();
+    let timer = null;
+    const stream = new ReadableStream({
+      async start(controller) {
+        const send = async () => {
+          try {
+            const payload = {
+              overview: await liveMapOverview(env),
+              drivers: await liveMapDrivers(env),
+              businesses: await liveMapBusinesses(env),
+              orders: await liveMapOrders(env),
+              serverTime: now(),
+            };
+            controller.enqueue(enc.encode('data: ' + JSON.stringify(payload) + '\n\n'));
+          } catch (e) {
+            controller.enqueue(enc.encode('event: error\ndata: ' + JSON.stringify({ error: String(e && e.message || e) }) + '\n\n'));
+          }
+        };
+        await send();
+        timer = setInterval(send, 5000);
+      },
+      cancel() { if (timer) clearInterval(timer); },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        'connection': 'keep-alive',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
+
+  return ok({ error: 'not_found' }, 404);
+}
+
+export default { ensureCommerceSchema };

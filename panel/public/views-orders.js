@@ -243,6 +243,15 @@ function orderDetail(o) {
   </div>`;
 }
 
+function pagePaymentCenter() {
+  const st = D();
+  const methods = Array.isArray(st.settings.payment_methods) ? st.settings.payment_methods : ['cash','bank','wallet'];
+  const all = ['cash','bank','wallet'];
+  return `<div class="page-head"><div class="grow"><h2>${L('مركز الدفع', 'Payment center')}</h2><p>${L('إدارة طرق الدفع المفعلة', 'Manage enabled payment methods')}</p></div></div>
+  <div class="card"><div class="card-head"><h3>${L('طرق الدفع', 'Payment methods')}</h3></div>
+  <div class="list-gap">${all.map((m)=>`<div class="row wrap" style="justify-content:space-between"><span>${esc(m)}</span><button class="btn sm ${methods.includes(m)?'ok':'outline'}" data-act="togglePayMethod" data-arg="${esc(m)}">${methods.includes(m)?L('مفعل','Enabled'):L('معطل','Disabled')}</button></div>`).join('')}</div></div>`;
+}
+
 function pagePayments() {
   const st = D();
   const paid = st.orders.filter((o) => o.ps === 'paid');

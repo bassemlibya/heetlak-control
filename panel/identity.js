@@ -32,6 +32,15 @@ const ROLES = [
   { code: 'STORE_MANAGER', ar: 'مدير المتجر', en: 'Store manager' },
   { code: 'EMPLOYEE', ar: 'موظف', en: 'Employee' },
   { code: 'DRIVER', ar: 'مندوب', en: 'Driver' },
+  { code: 'RESTAURANT_OWNER', ar: 'صاحب مطعم', en: 'Restaurant owner' },
+  { code: 'PHARMACY_OWNER', ar: 'صاحب صيدلية', en: 'Pharmacy owner' },
+  { code: 'SUPERMARKET_OWNER', ar: 'صاحب سوبرماركت', en: 'Supermarket owner' },
+  { code: 'STORE_OWNER', ar: 'صاحب متجر', en: 'Store owner' },
+  { code: 'HOME_BUSINESS_OWNER', ar: 'صاحب مشروع منزلي', en: 'Home business owner' },
+  { code: 'SUPPORT_AGENT', ar: 'موظف دعم', en: 'Support agent' },
+  { code: 'OPERATIONS_MANAGER', ar: 'مدير عمليات', en: 'Operations manager' },
+  { code: 'FINANCE_MANAGER', ar: 'مدير مالي', en: 'Finance manager' },
+  { code: 'ADMINISTRATOR', ar: 'مسؤول إدارة', en: 'Administrator' },
   { code: 'ADMIN', ar: 'مدير النظام', en: 'Admin' },
   { code: 'SYSTEM_OWNER', ar: 'مالك النظام', en: 'System owner' },
 ];
@@ -55,6 +64,15 @@ const ROLE_PERMS = {
   EMPLOYEE: ['order.read', 'product.read'],
   DRIVER: ['order.read', 'order.update'],
   ADMIN: ['user.read', 'user.manage', 'role.assign', 'role.revoke', 'business.read', 'store.read', 'order.read', 'order.refund', 'report.read', 'report.manage', 'audit.read', 'notification.send'],
+  ADMINISTRATOR: ['user.read', 'user.manage', 'role.assign', 'role.revoke', 'business.read', 'store.read', 'order.read', 'order.refund', 'report.read', 'report.manage', 'audit.read', 'notification.send'],
+  RESTAURANT_OWNER: ['business.read', 'business.manage', 'store.read', 'store.manage', 'order.read', 'order.accept', 'order.update', 'product.read', 'product.manage', 'price.manage', 'revenue.read'],
+  PHARMACY_OWNER: ['business.read', 'business.manage', 'store.read', 'store.manage', 'order.read', 'order.accept', 'order.update', 'product.read', 'product.manage', 'price.manage', 'revenue.read'],
+  SUPERMARKET_OWNER: ['business.read', 'business.manage', 'store.read', 'store.manage', 'order.read', 'order.accept', 'order.update', 'product.read', 'product.manage', 'price.manage', 'revenue.read'],
+  STORE_OWNER: ['business.read', 'business.manage', 'store.read', 'store.manage', 'order.read', 'order.accept', 'order.update', 'product.read', 'product.manage', 'price.manage', 'revenue.read'],
+  HOME_BUSINESS_OWNER: ['business.read', 'business.manage', 'store.read', 'store.manage', 'order.read', 'order.accept', 'order.update', 'product.read', 'product.manage', 'price.manage', 'revenue.read'],
+  SUPPORT_AGENT: ['user.read', 'order.read', 'report.read', 'audit.read'],
+  OPERATIONS_MANAGER: ['user.read', 'business.read', 'store.read', 'order.read', 'order.update', 'report.read', 'report.manage', 'audit.read'],
+  FINANCE_MANAGER: ['user.read', 'order.read', 'revenue.read', 'report.read', 'report.manage', 'audit.read'],
   SYSTEM_OWNER: PERMISSIONS.slice(),
 };
 
@@ -96,6 +114,10 @@ async function ensureIdentitySchema(env) {
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_businesses_owner ON businesses(owner_user_id)`),
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_invitations_target ON invitations(target, status)`),
   ]);
+  // Session device columns (idempotent; used by the customer account center).
+  for (const sql of ['ALTER TABLE identity_sessions ADD COLUMN user_agent TEXT', 'ALTER TABLE identity_sessions ADD COLUMN last_seen_at INTEGER']) {
+    try { await env.DB.prepare(sql).run(); } catch (e) {}
+  }
   // seed roles
   for (const r of ROLES) {
     try { await env.DB.prepare('INSERT OR IGNORE INTO roles (code,name_ar,name_en,description) VALUES (?,?,?,?)').bind(r.code, r.ar, r.en, '').run(); } catch (e) {}
@@ -143,7 +165,8 @@ function getCookie(request, name) {
 }
 function makeSessionCookie(request, token, maxAgeSec, name, sameSite) {
   const https = new URL(request.url).protocol === 'https:';
-  const ss = sameSite || 'Strict';
+  // Browsers reject SameSite=None without Secure, so fall back to Lax on plain http (local dev).
+  const ss = sameSite === 'None' && !https ? 'Lax' : (sameSite || 'Strict');
   return `${name}=${token}; Path=/; HttpOnly; SameSite=${ss}; Max-Age=${maxAgeSec}${https ? '; Secure' : ''}`;
 }
 
@@ -233,8 +256,15 @@ async function login(env, phone, password) {
 async function createSession(env, request, userId, activeRole) {
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
   const th = await sha256(token);
-  await env.DB.prepare('INSERT INTO identity_sessions (token_hash,user_id,active_role,created_at,expires_at) VALUES (?,?,?,?,?)')
-    .bind(th, userId, activeRole || 'CUSTOMER', now(), now() + SESSION_TTL).run();
+  let ua = '';
+  try { ua = String((request && request.headers && request.headers.get('user-agent')) || '').slice(0, 200); } catch (e) {}
+  try {
+    await env.DB.prepare('INSERT INTO identity_sessions (token_hash,user_id,active_role,created_at,expires_at,user_agent,last_seen_at) VALUES (?,?,?,?,?,?,?)')
+      .bind(th, userId, activeRole || 'CUSTOMER', now(), now() + SESSION_TTL, ua, now()).run();
+  } catch (e) {
+    await env.DB.prepare('INSERT INTO identity_sessions (token_hash,user_id,active_role,created_at,expires_at) VALUES (?,?,?,?,?)')
+      .bind(th, userId, activeRole || 'CUSTOMER', now(), now() + SESSION_TTL).run();
+  }
   return token;
 }
 
@@ -251,6 +281,8 @@ async function sendOtp(env, phone) {
       await fetch(url, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, content: 'HEETLAK verification code: ' + code }) });
     } catch (e) {}
   }
+  // Debug aid for local tests only (never enabled in production environments).
+  if (env && env.DEBUG_OTP === '1') return { ok: true, id, code };
   return { ok: true, id };
 }
 
@@ -648,6 +680,7 @@ async function throttleClear(env, key) {
 }
 
 export {
+  hashPw, makePw, safeEq,
   ROLES, PERMISSIONS, ROLE_PERMS, throttleCheck, throttleFail, throttleClear,
   ensureIdentitySchema, getIdentitySession, createSession, makeSessionCookie, getCookie,
   register, login, sendOtp, verifyOtp, me, switchRole, listUsers, getUser, setUserRole,

@@ -1,5 +1,7 @@
 import { COMM_ACTIONS, ensureComm, publicVersion, publicNotifications } from './comm.js';
 import * as ID from './identity.js';
+import * as AC from './account.js';
+import * as CO from './commerce.js';
 
 /* HEETLAK CONTROL — standalone admin web app (Cloudflare Worker + D1).
  * Serves the panel SPA (env.ASSETS) and a JSON API under /api/.
@@ -71,7 +73,7 @@ const PAGE_SEC = {
   'referrer-policy': 'strict-origin-when-cross-origin',
   'x-frame-options': 'DENY',
   'content-security-policy':
-    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' https://tile.openstreetmap.org; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
 /* ---------- auth helpers ---------- */
@@ -165,12 +167,33 @@ async function ensureSchema(env) {
       created_by TEXT NOT NULL
     )`),
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_campaigns_status ON campaigns(status)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS categories (id TEXT PRIMARY KEY, name_ar TEXT NOT NULL, name_en TEXT NOT NULL, icon TEXT NOT NULL DEFAULT 'store', type TEXT NOT NULL DEFAULT 'ret', sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_categories_active ON categories(active, sort)`),
   ]);
+  // Seed default categories once (idempotent: only when the table is empty).
+  try {
+    const cc = await env.DB.prepare('SELECT COUNT(*) AS n FROM categories').first();
+    if (!cc || !cc.n) {
+      const cats = [
+        ['rest', 'مطاعم', 'Restaurants', 'fork', 'rest', 10],
+        ['cafe', 'مقاهٍ ومخابز', 'Cafés & bakeries', 'fork', 'rest', 20],
+        ['phar', 'صيدليات', 'Pharmacies', 'pill', 'phar', 30],
+        ['groc', 'سوبرماركت', 'Supermarket', 'bask', 'groc', 40],
+        ['ret', 'متاجر متنوعة', 'Retail', 'store', 'ret', 50],
+        ['hb', 'أعمال منزلية', 'Home businesses', 'home', 'hb', 60],
+      ];
+      for (const c of cats) {
+        await env.DB.prepare('INSERT OR IGNORE INTO categories (id,name_ar,name_en,icon,type,sort,active,created_at) VALUES (?,?,?,?,?,?,1,?)').bind(c[0], c[1], c[2], c[3], c[4], c[5], Date.now()).run();
+      }
+    }
+  } catch (e) {}
   // Backfill comm-related columns on admins (idempotent).
   for (const sql of ['ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT \'owner\'', 'ALTER TABLE admins ADD COLUMN dept TEXT NOT NULL DEFAULT \'\'']) {
     try { await env.DB.prepare(sql).run(); } catch (e) { /* column may already exist */ }
   }
   try { await ID.ensureIdentitySchema(env); } catch (e) { console.error('identity schema err', e && e.message); }
+  try { await AC.ensureAccountSchema(env); } catch (e) { console.error('account schema err', e && e.message); }
+  try { await CO.ensureCommerceSchema(env); } catch (e) { console.error('commerce schema err', e && e.message); }
   schemaReady = true;
 }
 async function countAdmins(env) {
@@ -178,7 +201,13 @@ async function countAdmins(env) {
   return r ? r.n : 0;
 }
 async function loadWs(env) {
-  const r = await env.DB.prepare('SELECT data, version FROM workspace WHERE id = 1').first();
+  let r = await env.DB.prepare('SELECT data, version FROM workspace WHERE id = 1').first();
+  if (!r) {
+    try {
+      await env.DB.prepare('INSERT OR IGNORE INTO workspace (id, data, version, updated_at) VALUES (1, ?, 1, ?)').bind(JSON.stringify(emptyWorkspace()), Date.now()).run();
+      r = await env.DB.prepare('SELECT data, version FROM workspace WHERE id = 1').first();
+    } catch (e) { return null; }
+  }
   if (!r) return null;
   const st = JSON.parse(r.data);
   try { ensureComm(st); } catch (e) {}
@@ -246,227 +275,12 @@ function defaultSettings() {
   };
 }
 
-/* ---------- demo workspace ---------- */
-function svgImg(c1, c2, label) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="320" cy="146" r="66" fill="rgba(255,255,255,.18)"/><text x="320" y="296" font-family="sans-serif" font-weight="700" font-size="34" fill="#fff" text-anchor="middle">${label}</text></svg>`;
-  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
-}
-
-function buildDemo() {
-  const now = Date.now(), MIN = 60000;
-  const settings = defaultSettings();
-  const accounts = [
-    { id: 'u1', name: 'المالك', nm: 'Owner', phone: '0910000001', roles: ['c', 'a'], biz: [] },
-    { id: 'u2', name: 'علي (مندوب)', nm: 'Ali (courier)', phone: '0910000002', roles: ['c', 'k'], biz: [] },
-    { id: 'u3', name: 'أم سالم', nm: 'Um Salem', phone: '0910000003', roles: ['c', 'h'], biz: ['salem'] },
-    { id: 'u4', name: 'مالك النخيل', nm: 'Palm Grill owner', phone: '0910000004', roles: ['c', 'r'], biz: ['palm'] },
-    { id: 'u5', name: 'صيدلي الشفاء', nm: 'Shifa pharmacist', phone: '0910000005', roles: ['c', 'p'], biz: ['shifa'] },
-    { id: 'u6', name: 'صاحب متجر', nm: 'Store owner', phone: '0910000006', roles: ['c', 'm'], biz: ['green', 'anaqa'] },
-    { id: 'u7', name: 'سالم الفيتوري', nm: 'Salem Al-Fituri', phone: '0910000007', roles: ['c'], biz: [] },
-    { id: 'u8', name: 'نور الهدى', nm: 'Nour Al-Huda', phone: '0910000008', roles: ['c'], biz: [] },
-  ];
-  const businesses = [
-    { id: 'palm', ty: 'rest', ar: 'مشاوي النخيل', en: 'Palm Grill', city: 'tri', eta: '30–45', open: 1 },
-    { id: 'green', ty: 'groc', ar: 'سوق الخضار الأخضر', en: 'Green Market', city: 'tri', eta: '30–45', open: 1 },
-    { id: 'shifa', ty: 'phar', ar: 'صيدلية الشفاء', en: 'Al-Shifa Pharmacy', city: 'tri', eta: '20–30', open: 1 },
-    { id: 'anaqa', ty: 'ret', ar: 'أناقة', en: 'Anaqa', city: 'ben', eta: '45–60', open: 1 },
-    { id: 'salem', ty: 'hb', ar: 'مطبخ أم سالم', en: 'Um Salem Kitchen', city: 'tri', eta: '40–60', open: 0 },
-  ];
-  const OWNER = { palm: 'u4', green: 'u6', shifa: 'u5', anaqa: 'u6', salem: 'u3' };
-  const BIZ = Object.fromEntries(businesses.map((b) => [b.id, b]));
-  const trust = { reports: [], ratings: [], cases: [], audit: [] };
-  const reviews = { images: [], prescriptions: [], current: {} };
-  const evs = [];
-  const EV = (ts, type, actor, order, sub, data) => evs.push({ ts: Math.round(ts), type, actor, order: String(order), sub, data });
-
-  const mkGeo = (at, acc, ind = [], dlat = 0.0004, dlng = 0.0003, dist = null) => {
-    const bad = ind.includes('out_of_range_customer') || ind.includes('out_of_range_store');
-    return { at: Math.round(at), lat: +(32.8872 + dlat).toFixed(6), lng: +(13.1913 + dlng).toFixed(6), acc, source: 'gps', indicators: ind, inRange: bad ? false : true, dist };
-  };
-
-  const LINE_SETS = {
-    grill: [['مشاوي مشكلة', 'Mixed grill', 2, 18000], ['حمص باللحمة', 'Hummus with meat', 1, 12000], ['كولا 330مل', 'Cola 330ml', 2, 5000]],
-    pizza: [['بيتزا مارغريتا كبيرة', 'Margherita pizza large', 1, 15000], ['عصير برتقال طازج', 'Fresh orange juice', 2, 6000]],
-    grocery: [['طماطم', 'Tomatoes', 2, 4000], ['بطاطا', 'Potatoes', 2, 3500], ['حليب كامل ١ لتر', 'Full milk 1 L', 4, 3500], ['خبز طازج', 'Fresh bread', 3, 2000]],
-    pharmacy: [['باراسيتامول ٥٠٠ مجم', 'Paracetamol 500 mg', 2, 4000], ['فيتامين سي فوار', 'Vitamin C effervescent', 1, 18000], ['كمامات (٥٠)', 'Face masks (50)', 1, 12000]],
-    store: [['قميص قطني', 'Cotton shirt', 1, 42000], ['حذاء رياضي', 'Sneakers', 1, 95000]],
-    home: [['كعك بالتمر (١٢ قطعة)', 'Date cookies (12 pcs)', 1, 24000], ['مقبلات منزلية', 'Home appetizers', 1, 32000]],
-  };
-  const AREAS = {
-    tri: [['حي الأندلس', 'Andalus district'], ['شارع الجمهورية', 'Jamahiriya St.'], ['زاوية الدهماني', 'Zawiyat Al-Dahmani'], ['أبو سليم', 'Abu Salim']],
-    ben: [['الليثي', 'Laithi'], ['الكيش', 'Keesh'], ['البركة', 'Baraka']],
-  };
-  const ADDR = 'عمارة 12، الطابق 3، قرب الصيدلية';
-
-  function addOrder(sp) {
-    const ts = now - sp.ago * MIN;
-    const city = sp.city || 'tri';
-    const area = AREAS[city] ? AREAS[city][sp.areaIdx || 0] : ['', ''];
-    const lines = (LINE_SETS[sp.lines] || LINE_SETS.grill).map(([ar, en, q, price]) => ({ ar, en, q, price }));
-    const subTotal = lines.reduce((a, l) => a + l.q * l.price, 0);
-    const svc = sp.st >= 0 ? settings.svc : 0;
-    const total = subTotal + sp.fee + svc;
-    const sub = {
-      idx: 0, bizId: sp.biz, bizTy: BIZ[sp.biz].ty, lines, subTotal, fee: sp.fee,
-      st: sp.st, courierId: sp.courier || null, ready: sp.ready != null ? sp.ready : sp.st >= 1 ? 1 : 0, flags: [],
-      readyAt: null, assignedAt: null, arrive: null, pickup: null, delivery: null, deliveredAt: null, closedAt: null, track: [],
-    };
-    const t = (m) => ts + m * MIN;
-    if (sp.readyMin != null) { sub.readyAt = Math.round(t(sp.readyMin)); EV(sub.readyAt, 'merchant_ready', OWNER[sp.biz], sp.id, 0, { bizId: sp.biz, status: 1, readyAt: sub.readyAt }); }
-    if (sp.assignMin != null) { sub.assignedAt = Math.round(t(sp.assignMin)); EV(sub.assignedAt, 'courier_assigned', sp.courier, sp.id, 0, { courierId: sp.courier, bizId: sp.biz, status: 1 }); }
-    if (sp.arriveMin != null) {
-      const g = mkGeo(t(sp.arriveMin), 16, sp.arriveInd || [], 0.0005, 0.0002);
-      sub.arrive = g;
-      EV(g.at, 'courier_arrived', sp.courier, sp.id, 0, { courierId: sp.courier, bizId: sp.biz, loc: g, verification: { source: g.source, accuracy: g.acc, inRange: g.inRange, dist: g.dist, indicators: g.indicators } });
-    }
-    if (sp.pickMin != null) {
-      const g = mkGeo(t(sp.pickMin), 14, sp.pickInd || [], 0.0006, 0.0004);
-      sub.pickup = g;
-      EV(g.at, 'order_picked', sp.courier, sp.id, 0, { courierId: sp.courier, bizId: sp.biz, from: 1, to: 2, loc: g, verification: { source: g.source, accuracy: g.acc, inRange: g.inRange, dist: g.dist, indicators: g.indicators } });
-    }
-    if (sp.deliverMin != null) {
-      const g = mkGeo(t(sp.deliverMin), sp.deliverAcc || 18, sp.deliverInd || [], sp.deliverDlat != null ? sp.deliverDlat : 0.0011, 0.0008, sp.deliverDist || null);
-      sub.delivery = g;
-      sub.deliveredAt = Math.round(t(sp.deliverMin));
-      sub.closedAt = sub.deliveredAt;
-      EV(sub.deliveredAt, 'order_delivered', sp.courier, sp.id, 0, { courierId: sp.courier, bizId: sp.biz, from: 2, to: 3, loc: g, verification: { source: g.source, accuracy: g.acc, inRange: g.inRange, dist: g.dist, indicators: g.indicators }, pickupAt: sub.pickup ? sub.pickup.at : null, deliveredAt: sub.deliveredAt });
-    }
-    if (sp.track) {
-      for (let i = 1; i <= sp.track.count; i++) {
-        const at = Math.round(t(sp.pickMin) + i * sp.track.step * MIN);
-        if (at > now) break;
-        const ind = i === 1 && sp.track.ind ? [sp.track.ind] : [];
-        const g = mkGeo(at, sp.track.acc || 19, ind, 0.0007 + i * 0.0002, 0.0005 + i * 0.0001);
-        sub.track.push({ at: g.at, lat: g.lat, lng: g.lng, acc: g.acc, source: 'gps', indicators: ind });
-      }
-    }
-    const flagSet = new Set(sp.flags || []);
-    if (sub.readyAt && sub.pickup && sub.pickup.at - sub.readyAt > settings.trust.waitMin * MIN) flagSet.add('late_pickup');
-    if (sp.st === 3 && sub.deliveredAt && sub.deliveredAt - ts > settings.trust.delayMin * MIN) flagSet.add('late_delivery');
-    [sub.arrive, sub.pickup, sub.delivery].forEach((ev) => { if (ev) (ev.indicators || []).forEach((k) => flagSet.add(k)); });
-    sub.track.forEach((pt) => (pt.indicators || []).forEach((k) => flagSet.add(k)));
-    sub.flags = [...flagSet];
-    const order = {
-      id: sp.id, ts: Math.round(ts), city, area: area[0], address: ADDR, customerId: sp.cid,
-      pay: sp.pay || 'cash', ps: sp.ps || 'cod', rcv: sp.rcv != null ? sp.rcv : null, total, subs: [sub],
-    };
-    orders.push(order);
-    EV(ts, 'order_created', sp.cid, sp.id, 0, { total, subs: 1, pay: order.pay, status: 0 });
-    return order;
-  }
-  const specs = [
-    { id: '482913', ago: 190, cid: 'u7', biz: 'palm', lines: 'grill', fee: 6000, st: 3, courier: 'u2', readyMin: 8, assignMin: 11, arriveMin: 19, pickMin: 23, deliverMin: 48 },
-    { id: '482884', ago: 310, cid: 'u8', biz: 'green', lines: 'grocery', fee: 6500, st: 3, courier: 'u2', pay: 'card', ps: 'paid', readyMin: 6, assignMin: 9, arriveMin: 16, pickMin: 20, deliverMin: 38 },
-    { id: '482850', ago: 1560, cid: 'u7', biz: 'palm', lines: 'pizza', fee: 6000, st: 3, courier: 'u2', readyMin: 10, assignMin: 14, arriveMin: 24, pickMin: 30, deliverMin: 78, flags: ['late_delivery'] },
-    { id: '482811', ago: 1710, cid: 'u8', biz: 'shifa', lines: 'pharmacy', fee: 4500, st: 3, courier: 'u2', readyMin: 5, assignMin: 8, arriveMin: 13, pickMin: 15, deliverMin: 25 },
-    { id: '482760', ago: 3000, cid: 'u7', city: 'ben', areaIdx: 1, biz: 'anaqa', lines: 'store', fee: 9500, st: 3, courier: 'u2', pay: 'card', ps: 'paid', readyMin: 12, assignMin: 16, arriveMin: 24, pickMin: 28, deliverMin: 52, flags: ['low_accuracy'], deliverAcc: 186, deliverInd: ['low_accuracy'] },
-    { id: '482735', ago: 3290, cid: 'u7', biz: 'green', lines: 'grocery', fee: 6500, st: 3, courier: 'u2', readyMin: 7, assignMin: 10, arriveMin: 16, pickMin: 20, deliverMin: 44, flags: ['out_of_range_customer', 'gps_jump'], deliverInd: ['out_of_range_customer', 'gps_jump'], deliverAcc: 26, deliverDlat: 0.0075, deliverDlng: 0.004, deliverDist: 640 },
-    { id: '482930', ago: 96, cid: 'u8', biz: 'palm', lines: 'grill', fee: 6000, st: 3, courier: 'u2', readyMin: 12, assignMin: 14, arriveMin: 45, pickMin: 56, deliverMin: 86, flags: ['route_deviation'], track: { count: 4, step: 7, ind: 'route_deviation' } },
-    { id: '482940', ago: 14, cid: 'u7', biz: 'palm', lines: 'pizza', fee: 6000, st: 2, courier: 'u2', readyMin: 5, assignMin: 7, arriveMin: 10, pickMin: 12, track: { count: 3, step: 1 } },
-    { id: '482942', ago: 6, cid: 'u8', biz: 'green', lines: 'grocery', fee: 6500, st: 1, courier: null, readyMin: 4, ready: 1 },
-    { id: '482945', ago: 3, cid: 'u7', biz: 'shifa', lines: 'pharmacy', fee: 4500, st: 1, courier: null, ready: 0 },
-    { id: '482946', ago: 1, cid: 'u8', city: 'ben', areaIdx: 2, biz: 'anaqa', lines: 'store', fee: 9500, st: 0, courier: null, pay: 'bank', ps: 'receipt', rcv: 'pending', ready: 0 },
-    { id: '482938', ago: 42, cid: 'u7', biz: 'salem', lines: 'home', fee: 6000, st: 0, courier: null, ready: 0 },
-  ];
-  const orders = [];
-  for (const sp of specs) addOrder(sp);
-  const ordOf = (id) => orders.find((o) => o.id === id);
-
-  // ratings
-  const ratingSpecs = [
-    ['482913', 'u2', 5, 5, 5, 5, '', 12],
-    ['482884', 'u2', 4, 4, 5, 4, 'تغليف ممتاز والتوصيل سريع.', 20],
-    ['482850', 'u2', 4, 3, 5, 4, '', 5],
-    ['482811', 'u2', 5, 5, 5, 5, 'ممتاز والتزام كامل.', 15],
-    ['482760', 'u2', 3, 3, 4, 3, 'وصل متأخرًا قليلًا.', 30],
-    ['482735', 'u2', 2, 2, 3, 3, 'المندوب تأخر والموقع غير واضح.', 25],
-  ];
-  ratingSpecs.forEach(([oid, cid, stars, speed, care, handling, comment, afterMin], i) => {
-    const o = ordOf(oid), s = o.subs[0];
-    const ts = s.deliveredAt + afterMin * MIN;
-    trust.ratings.unshift({ id: 'rt' + (100 + i), orderId: oid, sub: 0, courierId: cid, cust: o.customerId, stars, speed, care, handling, comment, ts });
-    EV(ts, 'courier_rating', o.customerId, oid, 0, { courierId: cid, cust: o.customerId, stars, speed, care, handling, hasComment: !!comment });
-  });
-
-  // reports
-  const reportSpecs = [
-    ['rp1', '482913', 'missing', 'نسيت المشروبات الغازية من الطلب.', 'open', 22, 'u7'],
-    ['rp2', '482850', 'late', 'وصل الطلب متأخرًا عن الوقت المتوقع.', 'under_review', 410, 'u7'],
-    ['rp3', '482760', 'courier', 'المندوب لم يرد على الهاتف أثناء التوصيل.', 'resolved', 1120, 'u7'],
-  ];
-  reportSpecs.forEach(([id, oid, type, details, status, afterMin, by]) => {
-    const o = ordOf(oid);
-    const ts = o.subs[0].deliveredAt + afterMin * MIN;
-    trust.reports.unshift({ id, orderId: oid, sub: 0, type, details, ts, by, status, updatedAt: status === 'open' ? null : ts + 25 * MIN, updatedBy: status === 'open' ? null : 'المالك' });
-    EV(ts, 'problem_report', by, oid, 0, { report: id, type, hasDetails: true, reporter: by });
-    if (status !== 'open') EV(ts + 25 * MIN, 'report_status', 'المالك', oid, 0, { report: id, status });
-  });
-
-  // cases
-  const cA_open = ordOf('482735').subs[0].deliveredAt + 95 * MIN;
-  const cA_dec = cA_open + 70 * MIN;
-  const cA_app = cA_dec + 180 * MIN;
-  const caseA = {
-    id: 'k901', orderId: '482735', sub: 0, source: 'admin_review', openedBy: 'المالك', openedAt: cA_open,
-    status: 'appealed',
-    decision: { outcome: 'hold_courier', note: 'إشارات موقع متكررة (خارج النطاق وقفزة سرعة) — تعليق مؤقت لمستحقات التوصيل لحين البت في الاعتراض.', by: 'المالك', at: cA_dec, seq: 1 },
-    decisions: [], appeals: [{ id: 'ap901', by: 'u2', role: 'courier', text: 'الهاتف فقد الـGPS أثناء دخول العمارة. أطلب مراجعة السجل وإلغاء التعليق.', ts: cA_app }],
-  };
-  caseA.decisions.push(caseA.decision);
-  const cB_open = ordOf('482760').subs[0].deliveredAt + 150 * MIN;
-  const cB_dec = cB_open + 240 * MIN;
-  const caseB = {
-    id: 'k902', orderId: '482760', sub: 0, source: 'party_objection', openedBy: 'u7', openedAt: cB_open, status: 'decided',
-    decision: { outcome: 'none', note: 'دقة الموقع منخفضة داخل المبنى ولا يوجد دليل على مخالفة. لا عقوبة ولا خصم.', by: 'المالك', at: cB_dec, seq: 1 },
-    decisions: [], appeals: [],
-  };
-  caseB.decisions.push(caseB.decision);
-  const cC_open = ordOf('482930').subs[0].deliveredAt + 6 * MIN;
-  const caseC = { id: 'k903', orderId: '482930', sub: 0, source: 'admin_review', openedBy: 'المالك', openedAt: cC_open, status: 'open', decision: null, decisions: [], appeals: [] };
-  trust.cases = [caseC, caseA, caseB];
-  [
-    [cA_open, 'case_opened', 'المالك', '482735', 'admin_review', caseA.id],
-    [cB_open, 'case_opened', 'u7', '482760', 'party_objection', caseB.id],
-    [cC_open, 'case_opened', 'المالك', '482930', 'admin_review', caseC.id],
-  ].forEach(([ts, type, actor, oid, source, cid]) => EV(ts, type, actor, oid, 0, { case: cid, source, note: '' }));
-  EV(cA_dec, 'admin_decision', 'المالك', '482735', 0, { case: caseA.id, outcome: 'hold_courier', note: caseA.decision.note, round: 1 });
-  EV(cB_dec, 'admin_decision', 'المالك', '482760', 0, { case: caseB.id, outcome: 'none', note: caseB.decision.note, round: 1 });
-  EV(cA_app, 'party_appeal', 'u2', '482735', 0, { case: caseA.id, role: 'courier', text: caseA.appeals[0].text });
-
-  // reviews (icons / covers / prescriptions)
-  reviews.images = [
-    { id: 'i1', key: 'logo:palm', kind: 'logo', bizId: 'palm', by: 'u4', byName: 'مالك النخيل', st: 'pending', reason: '', ts: now - 95 * MIN, url: svgImg('#7046C7', '#B7A6E3', 'النخيل') },
-    { id: 'i2', key: 'cover:green', kind: 'cover', bizId: 'green', by: 'u6', byName: 'صاحب متجر', st: 'pending', reason: '', ts: now - 140 * MIN, url: svgImg('#13633F', '#7DDBA9', 'الأخضر') },
-    { id: 'i3', key: 'logo:salem', kind: 'logo', bizId: 'salem', by: 'u3', byName: 'أم سالم', st: 'ok', reason: '', ts: now - 2900 * MIN, url: svgImg('#A62A3D', '#F29AA8', 'أم سالم') },
-    { id: 'i4', key: 'cover:palm', kind: 'cover', bizId: 'palm', by: 'u4', byName: 'مالك النخيل', st: 'ok', reason: '', ts: now - 3100 * MIN, url: svgImg('#7046C7', '#4F2D9E', 'مشاوي النخيل') },
-  ];
-  reviews.current = { 'logo:salem': reviews.images[2].url, 'cover:palm': reviews.images[3].url };
-  reviews.prescriptions = [
-    { id: 'rx1', bizId: 'shifa', name: 'وصفة طبية — مضاد حيوي (PDF)', by: 'u7', byName: 'سالم الفيتوري', st: 'pending', reason: '', ts: now - 55 * MIN },
-    { id: 'rx2', bizId: 'shifa', name: 'وصفة — فيتامين د ٥٠٠٠', by: 'u8', byName: 'نور الهدى', st: 'ok', reason: '', ts: now - 1800 * MIN },
-  ];
-
-  // chain
-  evs.sort((a, b) => a.ts - b.ts);
-  for (const e of evs) {
-    const A = trust.audit;
-    const prev = A.length ? A[A.length - 1].hash : 'genesis';
-    const entry = { seq: A.length + 1, ts: e.ts, type: e.type, actor: e.actor, order: e.order, sub: e.sub == null ? null : e.sub, data: e.data, prev };
-    entry.hash = hstr(JSON.stringify([prev, entry.seq, entry.ts, entry.type, entry.actor, entry.order, entry.sub, entry.data]));
-    A.push(entry);
-  }
-
-  const comm = { version: { current: '0.6.0', latest: '0.6.0', updateUrl: '', checkedAt: 0 }, messages: [], notifications: [], rules: [], templates: [], signatures: [], broadcasts: [], queue: [], staff: [] };
-  return { meta: { demo: true, seededAt: now }, settings, accounts, businesses, orders, trust, reviews, comm };
-}
-
-function emptyWorkspace(demo) {
-  if (demo) return buildDemo();
-    return { meta: { demo: false, seededAt: Date.now() },
+/* ---------- legacy workspace (kept only for the comm center module) ---------- */
+function emptyWorkspace() {
+  return {
+    meta: { demo: false, seededAt: Date.now() },
     settings: defaultSettings(),
-    accounts: [],
-    businesses: [],
-    orders: [],
+    accounts: [], businesses: [], orders: [],
     trust: { reports: [], ratings: [], cases: [], audit: [] },
     reviews: { images: [], prescriptions: [], current: {} },
     comm: { version: { current: '0.6.0', latest: '0.6.0', updateUrl: '', checkedAt: 0 }, messages: [], notifications: [], rules: [], templates: [], signatures: [], broadcasts: [], queue: [], staff: [] },
@@ -482,195 +296,8 @@ function panelPayload(st, admin) {
   return { admin, state: st, auditValid: verifyAudit(st) };
 }
 
-/* ---------- server-side actions (mirror HEETLAK CONTROL rules) ---------- */
-const ACTIONS = {
-  verifyReceipt(st, p, admin, env) {
-    const o = st.orders.find((x) => x.id === String(p.orderId || ''));
-    if (!o) return { error: 'not_found' };
-    if (o.rcv !== 'pending') return { error: 'invalid_transition' };
-    o.rcv = 'ok';
-    addAudit(st, 'receipt_verified', { order: o.id, data: { pay: o.pay, ps: o.ps } }, admin.email);
-    try { COMM_ACTIONS.commEmitEvent(st, { event: 'receipt_verified', payload: { orderId: o.id, deepLink: '#/orders/' + o.id } }, admin, env); } catch (e) {}
-    return {};
-  },
-  refund(st, p, admin, env) {
-    const o = st.orders.find((x) => x.id === String(p.orderId || ''));
-    if (!o) return { error: 'not_found' };
-    if (o.ps !== 'paid') return { error: 'invalid_transition' };
-    o.ps = 'refunded';
-    addAudit(st, 'order_refunded', { order: o.id, data: { amount: o.total, prevStatus: 'paid' } }, admin.email);
-    try { COMM_ACTIONS.commEmitEvent(st, { event: 'order_refunded', payload: { orderId: o.id, deepLink: '#/orders/' + o.id } }, admin, env); } catch (e) {}
-    return {};
-  },
-  reportStatus(st, p, admin, env) {
-    const r = st.trust.reports.find((x) => x.id === String(p.id || ''));
-    if (!r) return { error: 'not_found' };
-    if (!REPORT_STATUS.includes(p.status)) return { error: 'invalid_status' };
-    r.status = p.status;
-    r.updatedBy = admin.email;
-    r.updatedAt = Date.now();
-    addAudit(st, 'report_status', { order: r.orderId, sub: r.sub, data: { report: r.id, status: p.status } }, admin.email);
-    try { COMM_ACTIONS.commEmitEvent(st, { event: 'report_status_changed', payload: { reportId: r.id, orderId: r.orderId, deepLink: '#/trust/reports' } }, admin, env); } catch (e) {}
-    return {};
-  },
-  caseOpen(st, p, admin, env) {
-    const o = st.orders.find((x) => x.id === String(p.orderId || ''));
-    const sub = +p.sub;
-    if (!o || !o.subs[sub]) return { error: 'not_found' };
-    const existing = st.trust.cases.filter((c) => c.orderId === o.id && c.sub === sub).sort((a, b) => b.openedAt - a.openedAt)[0];
-    if (existing) return { extra: { caseId: existing.id } };
-    const c = {
-      id: 'k' + Date.now() + String(Math.floor(Math.random() * 90 + 10)), orderId: o.id, sub, source: 'admin_review',
-      openedBy: admin.email, openedAt: Date.now(), status: 'open', decision: null, decisions: [], appeals: [],
-    };
-    st.trust.cases.unshift(c);
-    addAudit(st, 'case_opened', { order: o.id, sub, data: { case: c.id, source: c.source, note: '' } }, admin.email);
-    try { COMM_ACTIONS.commEmitEvent(st, { event: 'case_opened', payload: { caseId: c.id, orderId: o.id, deepLink: '#/trust/cases/' + c.id } }, admin, env); } catch (e) {}
-    return { extra: { caseId: c.id } };
-  },
-  caseDecide(st, p, admin, env) {
-    const c = st.trust.cases.find((x) => x.id === String(p.id || ''));
-    if (!c) return { error: 'not_found' };
-    if (!OUTCOMES.includes(p.outcome)) return { error: 'invalid_outcome' };
-    const note = typeof p.note === 'string' ? p.note.trim() : '';
-    if (note.length < 3) return { error: 'note_required' };
-    const d = { outcome: p.outcome, note: note.slice(0, 1000), by: admin.email, at: Date.now(), seq: c.decision ? c.decision.seq + 1 : 1 };
-    c.decision = d;
-    c.status = 'decided';
-    c.decisions = c.decisions || [];
-    c.decisions.push(d);
-    c.updatedAt = d.at;
-    addAudit(st, 'admin_decision', { order: c.orderId, sub: c.sub, data: { case: c.id, outcome: d.outcome, note: d.note, round: d.seq } }, admin.email);
-    try { COMM_ACTIONS.commEmitEvent(st, { event: 'case_decided', payload: { caseId: c.id, orderId: c.orderId, deepLink: '#/trust/cases/' + c.id } }, admin, env); } catch (e) {}
-    return {};
-  },
-  reviewImage(st, p, admin, env) {
-    const im = st.reviews.images.find((x) => x.id === String(p.id || ''));
-    if (!im) return { error: 'not_found' };
-    if (im.st !== 'pending') return { error: 'invalid_transition' };
-    const reason = typeof p.reason === 'string' ? p.reason.trim().slice(0, 300) : '';
-    if (!p.approve && reason.length < 2) return { error: 'reason_required' };
-    im.st = p.approve ? 'ok' : 'no';
-    im.reason = reason;
-    im.reviewedBy = admin.email;
-    im.reviewedAt = Date.now();
-    if (p.approve) st.reviews.current[im.key] = im.url;
-    addAudit(st, 'image_reviewed', { data: { id: im.id, key: im.key, approve: !!p.approve, reason } }, admin.email);
-    try { COMM_ACTIONS.commEmitEvent(st, { event: 'image_reviewed', payload: { imageId: im.id, deepLink: '#/reviews' } }, admin, env); } catch (e) {}
-    return {};
-  },
-  reviewPrescription(st, p, admin, env) {
-    const rx = st.reviews.prescriptions.find((x) => x.id === String(p.id || ''));
-    if (!rx) return { error: 'not_found' };
-    if (rx.st !== 'pending') return { error: 'invalid_transition' };
-    const reason = typeof p.reason === 'string' ? p.reason.trim().slice(0, 300) : '';
-    if (!p.approve && reason.length < 2) return { error: 'reason_required' };
-    rx.st = p.approve ? 'ok' : 'no';
-    rx.reason = reason;
-    rx.reviewedBy = admin.email;
-    rx.reviewedAt = Date.now();
-    addAudit(st, 'prescription_reviewed', { data: { id: rx.id, approve: !!p.approve, reason } }, admin.email);
-    try { COMM_ACTIONS.commEmitEvent(st, { event: 'prescription_reviewed', payload: { rxId: rx.id, deepLink: '#/reviews' } }, admin, env); } catch (e) {}
-    return {};
-  },
-  userRole(st, p, admin) {
-    const a = st.accounts.find((x) => x.id === String(p.userId || ''));
-    if (!a) return { error: 'not_found' };
-    if (!ROLE_KEYS.includes(p.role) || p.role === 'c') return { error: 'invalid_role' };
-    const has = a.roles.includes(p.role);
-    if (p.on && !has) a.roles.push(p.role);
-    if (!p.on && has) a.roles = a.roles.filter((r) => r !== p.role);
-    addAudit(st, 'user_role_changed', { data: { userId: a.id, role: p.role, on: !!p.on } }, admin.email);
-    return {};
-  },
-  userCreate(st, p, admin) {
-    const name = typeof p.name === 'string' ? p.name.trim() : '';
-    const nm = typeof p.nm === 'string' ? p.nm.trim() : name;
-    const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
-    if (name.length < 2 || name.length > 80) return { error: 'name_required' };
-    if (phone && !/^[0-9+\-\s]{6,20}$/.test(phone)) return { error: 'bad_phone' };
-    const a = { id: 'u' + Date.now().toString(36), name, nm: nm || name, phone, roles: ['c'], biz: [] };
-    st.accounts.push(a);
-    addAudit(st, 'user_created', { data: { userId: a.id, name } }, admin.email);
-    return { extra: { userId: a.id } };
-  },
-  businessCreate(st, p, admin) {
-    const name = typeof p.name === 'string' ? p.name.trim() : '';
-    const nm = typeof p.nm === 'string' && p.nm.trim() ? p.nm.trim() : name;
-    if (!BIZ_TYPES.includes(p.ty)) return { error: 'bad_request' };
-    if (name.length < 2 || name.length > 80) return { error: 'name_required' };
-    if (!st.settings.cities[p.city]) return { error: 'bad_request' };
-    const owner = st.accounts.find((a) => a.id === p.ownerId);
-    if (!owner) return { error: 'not_found' };
-    const id = 'b' + Date.now().toString(36) + String(Math.floor(Math.random() * 90 + 10));
-    const b = { id, ty: p.ty, ar: name, en: nm, city: p.city, eta: '30–45', open: 1 };
-    st.businesses.push(b);
-    owner.biz = owner.biz || [];
-    owner.biz.push(id);
-    const r = BIZ_ROLE[p.ty];
-    if (r && !owner.roles.includes(r)) owner.roles.push(r);
-    addAudit(st, 'business_created', { data: { bizId: id, ty: p.ty, name, ownerId: owner.id, city: p.city } }, admin.email);
-    return { extra: { bizId: id } };
-  },
-  businessToggle(st, p, admin) {
-    const b = st.businesses.find((x) => x.id === String(p.id || ''));
-    if (!b) return { error: 'not_found' };
-    b.open = b.open ? 0 : 1;
-    addAudit(st, 'business_updated', { data: { bizId: b.id, open: b.open } }, admin.email);
-    return {};
-  },
-  settingsUpdate(st, p, admin) {
-    const s = p.settings;
-    if (!s || typeof s !== 'object') return { error: 'bad_request' };
-    const bad = { error: 'bad_request' };
-    const mcom = +s.mcom, ccut = +s.ccut, svc = +s.svc;
-    if (!numOk(mcom, 0, 100) || !numOk(ccut, 0, 100) || !numOk(svc, 0, 100000)) return bad;
-    const trustSrc = s.trust || {};
-    const tr = {};
-    for (const [k, min, max] of [['rStore', 10, 50000], ['rCust', 10, 50000], ['waitMin', 0, 1440], ['delayMin', 0, 1440], ['speed', 1, 1000], ['accMax', 1, 10000]]) {
-      const v = +trustSrc[k];
-      if (!numOk(v, min, max)) return bad;
-      tr[k] = v;
-    }
-    const fb = typeof trustSrc.fb === 'string' ? trustSrc.fb.trim() : '';
-    if (fb && !/^https?:\/\/[^\s]{4,300}$/i.test(fb)) return bad;
-    tr.fb = fb.slice(0, 300);
-    const pc = {};
-    for (const k of PAY_METHODS) { const v = +(s.pc || {})[k]; if (!numOk(v, 0, 50)) return bad; pc[k] = v; }
-    const cities = {};
-    if (!s.cities || typeof s.cities !== 'object') return bad;
-    for (const [k, c] of Object.entries(st.settings.cities)) {
-      const src = s.cities[k];
-      if (!src) { cities[k] = c; continue; }
-      const base = +src.base, km = +src.km;
-      if (!numOk(base, 0, 100000) || !numOk(km, 0, 100000)) return bad;
-      const pay = {};
-      for (const m of PAY_METHODS) pay[m] = src.pay && src.pay[m] ? 1 : 0;
-      cities[k] = { ar: c.ar, en: c.en, on: src.on ? 1 : 0, base, km, pay };
-    }
-    st.settings = { ...st.settings, mcom, ccut, svc, pc, cities, trust: tr };
-    addAudit(st, 'settings_updated', { data: { mcom, ccut, svc } }, admin.email);
-    return {};
-  },
-  dataResetDemo(st, p, admin) {
-    const fresh = buildDemo();
-    Object.keys(st).forEach((k) => delete st[k]);
-    Object.assign(st, fresh);
-    addAudit(st, 'data_reset', { data: { mode: 'demo' } }, admin.email);
-    return {};
-  },
-  dataClear(st, p, admin) {
-    const fresh = emptyWorkspace(false);
-    fresh.settings = st.settings;
-    fresh.accounts = st.accounts;
-    fresh.businesses = st.businesses;
-    fresh.meta.demo = false;
-    Object.keys(st).forEach((k) => delete st[k]);
-    Object.assign(st, fresh);
-    addAudit(st, 'data_reset', { data: { mode: 'clear' } }, admin.email);
-    return {};
-  },
-};
+/* ---------- server-side actions (comm center only; orders/products/stores use /api/admin/*) ---------- */
+const ACTIONS = {};
 
 /* ---------- register comm actions ---------- */
 Object.assign(ACTIONS, COMM_ACTIONS);
@@ -803,8 +430,26 @@ async function handleApi(request, env) {
   const method = request.method.toUpperCase();
   await ensureSchema(env);
 
-  // CORS preflight for identity endpoints (cross-origin web app)
-  if (method === 'OPTIONS' && path.startsWith('/api/auth/')) {
+  // Commerce core: catalog, server-priced orders, notifications, admin orders/stores/products/drivers.
+  try {
+    const commRes = await CO.handleCommerceApi(request, env, url, path, method);
+    if (commRes) return commRes;
+  } catch (e) {
+    console.error('commerce api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
+
+  // Customer Account Center API (same Worker + D1 as identity).
+  try {
+    const acctRes = await AC.handleAccountApi(request, env, url, path, method);
+    if (acctRes) return acctRes;
+  } catch (e) {
+    console.error('account api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
+
+  // CORS preflight for identity and public categories endpoints (cross-origin web app)
+  if (method === 'OPTIONS' && (path.startsWith('/api/auth/') || path.startsWith('/api/categories'))) {
     const origin = corsOrigin(request);
     return new Response(null, { status: 204, headers: {
       'access-control-allow-origin': origin,
@@ -814,6 +459,64 @@ async function handleApi(request, env) {
       'access-control-max-age': '86400',
       'vary': 'origin',
     } });
+  }
+
+  // Public: active categories for the customer app
+  if (method === 'GET' && path === '/api/categories') {
+    const rows = await env.DB.prepare('SELECT id,name_ar,name_en,icon,type,sort FROM categories WHERE active = 1 ORDER BY sort ASC, id ASC').all();
+    return json({ categories: rows.results || [] }, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  // Admin: categories management
+  if (method === 'GET' && path === '/api/categories/all') {
+    const admin = await getAdmin(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    const rows = await env.DB.prepare('SELECT id,name_ar,name_en,icon,type,sort,active FROM categories ORDER BY sort ASC, id ASC').all();
+    return json({ categories: rows.results || [] });
+  }
+  if (method === 'POST' && path === '/api/categories') {
+    if (!originOk(request)) return json({ error: 'forbidden' }, 403);
+    const admin = await getAdmin(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    if (admin.role !== 'owner' && admin.role !== 'admin') return json({ error: 'forbidden' }, 403);
+    const parsed = await readBody(request);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const id = typeof p.id === 'string' ? p.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') : '';
+    const name_ar = typeof p.name_ar === 'string' ? p.name_ar.trim() : '';
+    const name_en = typeof p.name_en === 'string' && p.name_en.trim() ? p.name_en.trim() : name_ar;
+    const icon = typeof p.icon === 'string' && p.icon.trim() ? p.icon.trim() : 'store';
+    const type = typeof p.type === 'string' && p.type.trim() ? p.type.trim() : 'ret';
+    const sort = Number.isFinite(+p.sort) ? +p.sort : 0;
+    if (!id || name_ar.length < 2) return json({ error: 'bad_request' }, 400);
+    try {
+      await env.DB.prepare('INSERT INTO categories (id,name_ar,name_en,icon,type,sort,active,created_at) VALUES (?,?,?,?,?,?,1,?)').bind(id, name_ar, name_en, icon, type, sort, Date.now()).run();
+    } catch (e) { return json({ error: 'exists' }, 409); }
+    return json({ ok: true, id });
+  }
+  const catm = path.match(/^\/api\/categories\/([^/]+)$/);
+  if (catm && (method === 'PUT' || method === 'DELETE')) {
+    if (!originOk(request)) return json({ error: 'forbidden' }, 403);
+    const admin = await getAdmin(request, env);
+    if (!admin) return json({ error: 'unauthorized' }, 401);
+    if (admin.role !== 'owner' && admin.role !== 'admin') return json({ error: 'forbidden' }, 403);
+    const id = decodeURIComponent(catm[1]);
+    const cur = await env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(id).first();
+    if (!cur) return json({ error: 'not_found' }, 404);
+    if (method === 'DELETE') {
+      await env.DB.prepare('UPDATE categories SET active = 0 WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    const parsed = await readBody(request);
+    if (parsed.error) return json({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const name_ar = typeof p.name_ar === 'string' ? p.name_ar.trim() : cur.name_ar;
+    const name_en = typeof p.name_en === 'string' ? p.name_en.trim() : cur.name_en;
+    const icon = typeof p.icon === 'string' ? p.icon.trim() : cur.icon;
+    const type = typeof p.type === 'string' ? p.type.trim() : cur.type;
+    const sort = Number.isFinite(+p.sort) ? +p.sort : cur.sort;
+    const active = (p.active === 0 || p.active === 1) ? p.active : cur.active;
+    await env.DB.prepare('UPDATE categories SET name_ar=?,name_en=?,icon=?,type=?,sort=?,active=? WHERE id=?').bind(name_ar, name_en, icon, type, sort, active, id).run();
+    return json({ ok: true });
   }
 
   // Early public endpoint: inbound email webhook (no auth)
@@ -985,7 +688,7 @@ async function handleApi(request, env) {
   // Customer session: me
   if (method === 'GET' && path === '/api/auth/me') {
     const session = await ID.getIdentitySession(request, env);
-    if (!session) return json({ error: 'unauthorized' }, 401);
+    if (!session) return json({ error: 'unauthorized' }, 401, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     const r = await ID.me(env, session);
     return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
@@ -1282,7 +985,7 @@ async function handleApi(request, env) {
         await env.DB.prepare('INSERT INTO admins (id, name, email, pass_hash, salt, fails, locked_until, created_at, role, dept) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)')
           .bind(id, name, email, hash, salt, Date.now(), 'owner', '').run();
       } catch { return json({ error: 'setup_done' }, 409); }
-      const st = emptyWorkspace(p.demo !== false);
+      const st = emptyWorkspace();
       await env.DB.prepare('INSERT INTO workspace (id, data, version, updated_at) VALUES (1, ?, 1, ?)')
         .bind(JSON.stringify(st), Date.now()).run();
       const token = hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -1370,9 +1073,8 @@ async function handleApi(request, env) {
   if (method === 'GET' && path === '/api/panel') {
     const admin = await getAdmin(request, env);
     if (!admin) return json({ error: 'unauthorized' }, 401);
-    const ws = await loadWs(env);
-    if (!ws) return json({ error: 'not_ready' }, 409);
-    return json(panelPayload(ws.state, admin));
+    const state = await CO.buildPanelState(env, admin);
+    return json({ admin, state, auditValid: true });
   }
 
   return json({ error: 'not_found' }, 404);

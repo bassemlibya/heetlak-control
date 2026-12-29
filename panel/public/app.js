@@ -31,6 +31,16 @@ const ACT = {
   lang() { S.lang = S.lang === 'ar' ? 'en' : 'ar'; store.set('hc_lang', S.lang); S.route = parseRoute(); render(); },
   theme() { S.theme = S.theme === 'dark' ? 'light' : 'dark'; store.set('hc_theme', S.theme); render(); },
   async refresh() { await reloadPanel(); showToast(L('تم تحديث البيانات', 'Data refreshed'), 'ok'); },
+  async togglePayMethod(el) {
+    const m = el.dataset.arg;
+    const st = D();
+    const methods = Array.isArray(st.settings.payment_methods) ? st.settings.payment_methods.slice() : [];
+    const idx = methods.indexOf(m);
+    if (idx >= 0) methods.splice(idx, 1); else methods.push(m);
+    const r = await fetch('/api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ payment_methods: methods }) });
+    if (r.ok) { await loadPanel(); render(); showToast(L('تم', 'Done'), 'ok'); }
+    else showToast(L('فشل', 'Failed'), 'err');
+  },
   campCreate() { createCampaign(); },
   async campStatus(el) { await campaignStatus(el.dataset.id, el.dataset.status); },
   async campDelete(el) { await deleteCampaign(el.dataset.id); },
@@ -121,6 +131,13 @@ const ACT = {
     if (r && r.caseId) location.hash = '#/trust/cases/' + r.caseId;
   },
   pickOutcome(el) { S.ui.caseOutcome = el.dataset.arg; S.ui.caseErr = ''; render(); },
+  async catToggle(el) {
+    const id = el.dataset.id, active = el.dataset.active === '1' ? 0 : 1;
+    S.busy = true; setBusy(true);
+    try { await api('/categories/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ active }) }); showToast(L('تم', 'Done'), 'ok'); await loadAdminCats(true); }
+    catch (e) { showToast(errText(e), 'err'); }
+    finally { S.busy = false; setBusy(false); render(); }
+  },
   async decideCase(el) {
     const id = el.dataset.arg;
     const note = (S.ui.caseNote || '').trim();
@@ -206,6 +223,15 @@ async function submitForm(form) {
       S.busy = false; setBusy(false); render();
     }
     return;
+  } else if (name === 'cat') {
+    S.busy = true; setBusy(true);
+    try {
+      await api('/categories', { method: 'POST', body: JSON.stringify({ id: val('catId'), name_ar: val('catAr'), name_en: val('catEn'), icon: val('catIcon'), type: val('catType'), sort: +val('catSort') || 0 }) });
+      showToast(L('تمت الإضافة', 'Added'), 'ok');
+      S.form.catId = ''; S.form.catAr = ''; S.form.catEn = ''; S.form.catSort = '0';
+      await loadAdminCats(true);
+    } catch (e) { showToast(errText(e), 'err'); }
+    finally { S.busy = false; setBusy(false); render(); }
   } else if (name === 'biz') {
     const r = await doAction('businessCreate', { ty: S.form.bizTy || 'rest', name: val('bizName'), nm: val('bizNm'), ownerId: val('bizOwner'), city: val('bizCity') }, L('تم إنشاء النشاط', 'Business created'));
     if (r) { S.form.bizName = ''; S.form.bizNm = ''; render(); }

@@ -194,6 +194,24 @@ function pageSettings() {
     <div class="field"><span>${L('طرق الدفع المتاحة', 'Payment methods')}</span><div class="chips">${PAY_METHODS.map(([pk, pn]) => `<button type="button" class="chip ${c.pay && c.pay[pk] ? 'on' : ''}" data-act="toggleChip" data-cpay="${k}.${pk}" aria-pressed="${c.pay && c.pay[pk] ? 'true' : 'false'}">${esc(L(pn[0], pn[1]))}</button>`).join('')}</div></div>
   </div>`).join('');
   const saveBtn = `<button class="btn primary" data-act="saveSettings">${icon('check', 17)} ${L('حفظ الإعدادات', 'Save settings')}</button>`;
+  if (S.ui.adminCats === null) loadAdminCats(true);
+  const cats = S.ui.adminCats || [];
+  const catsCard = `<div class="card"><div class="card-head"><h3>${L('التصنيفات', 'Categories')}</h3><span class="muted">${L('تصنيفات تطبيق العميل', 'Customer app categories')}</span></div>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>${L('المعرّف', 'ID')}</th><th>${L('الاسم', 'Name')}</th><th>${L('النوع', 'Type')}</th><th>${L('الترتيب', 'Sort')}</th><th>${L('الحالة', 'Status')}</th><th></th></tr></thead><tbody>${cats.map((c) => `<tr><td class="num" dir="ltr">${esc(c.id)}</td><td>${esc(L(c.name_ar, c.name_en))}</td><td class="num" dir="ltr">${esc(c.type)}</td><td class="num">${c.sort}</td><td>${c.active ? pill('ok', L('مفعّل', 'Active')) : pill('', L('موقوف', 'Disabled'))}</td><td><button class="btn sm outline" data-act="catToggle" data-id="${esc(c.id)}" data-active="${c.active ? 1 : 0}">${c.active ? L('إيقاف', 'Disable') : L('تفعيل', 'Enable')}</button></td></tr>`).join('') || `<tr><td colspan="6"><div class="empty">${L('لا تصنيفات', 'No categories')}</div></td></tr>`}</tbody></table></div>
+    <form data-form="cat" style="display:flex;flex-direction:column;gap:10px;margin-top:12px">
+      <div class="input-group c3">
+        <label class="field"><span>${L('المعرّف (لاتيني)', 'ID (latin)')}</span><input class="input" dir="ltr" data-form-field="catId" value="${esc(S.form.catId || '')}" placeholder="electronics"></label>
+        <label class="field"><span>${L('الاسم بالعربية', 'Name (Arabic)')}</span><input class="input" data-form-field="catAr" value="${esc(S.form.catAr || '')}" placeholder="${esc(L('إلكترونيات', 'Electronics'))}"></label>
+        <label class="field"><span>${L('الاسم بالإنجليزية', 'Name (English)')}</span><input class="input" dir="ltr" data-form-field="catEn" value="${esc(S.form.catEn || '')}" placeholder="Electronics"></label>
+      </div>
+      <div class="input-group c3">
+        <label class="field"><span>${L('الأيقونة', 'Icon')}</span><select class="input" data-form-field="catIcon">${['fork', 'pill', 'bask', 'store', 'home'].map((k) => `<option value="${k}" ${(S.form.catIcon || 'store') === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
+        <label class="field"><span>${L('النوع (للفلترة)', 'Type (for filtering)')}</span><select class="input" data-form-field="catType">${[['rest', L('مطاعم', 'Restaurants')], ['groc', L('سوبرماركت', 'Grocery')], ['phar', L('صيدليات', 'Pharmacy')], ['ret', L('متاجر', 'Retail')], ['hb', L('عمل منزلي', 'Home business')]].map(([k, n]) => `<option value="${k}" ${(S.form.catType || 'ret') === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+        <label class="field"><span>${L('الترتيب', 'Sort')}</span><input class="input num" type="number" data-form-field="catSort" value="${esc(S.form.catSort || '0')}"></label>
+      </div>
+      <button class="btn primary" type="submit" style="align-self:flex-start">${icon('plus', 17)} ${L('إضافة تصنيف', 'Add category')}</button>
+    </form>
+  </div>`;
   return `<div class="page-head"><div class="grow"><h2>${L('الإعدادات', 'Settings')}</h2><p>${L('العمولات، رسوم التوصيل، وسائل الدفع، وإعدادات HEETLAK TRUST.', 'Commissions, delivery fees, payment methods and HEETLAK TRUST settings.')}</p></div>${saveBtn}</div>
   <div class="grid g2">
     <div class="card"><div class="card-head"><h3>${L('العمولات والرسوم', 'Commissions & fees')}</h3></div>
@@ -231,6 +249,7 @@ function pageSettings() {
       <div class="row" style="justify-content:flex-end"><button class="btn primary" type="submit" ${S.busy ? 'disabled' : ''}>${icon('lock', 17)} ${L('تغيير كلمة المرور', 'Change password')}</button></div>
     </form>
   </div>
+  ${catsCard}
   <div class="row" style="justify-content:flex-end">${saveBtn}</div>`;
 }
 

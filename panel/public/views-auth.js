@@ -69,6 +69,8 @@ function pageMeta() {
   if (r.page === 'dashboard') return [L('نظرة عامة', 'Overview'), L('ملخص أداء هيتلك والثقة والتسليم', 'Heetlak performance, trust and delivery')];
   if (r.page === 'orders') return r.sub ? [L(`الطلب #${r.sub}`, `Order #${r.sub}`), L('تفاصيل الطلب وتوثيق التسليم', 'Order details and delivery record')] : [L('الطلبات', 'Orders'), L('كل الطلبات والحالات والمدفوعات', 'All orders, statuses and payments')];
   if (r.page === 'payments') return [L('المدفوعات', 'Payments'), L('الإيصالات والاسترداد', 'Receipts and refunds')];
+  if (r.page === 'paycenter') return [L('مركز الدفع', 'Payment center'), L('طرق الدفع وإعداداتها', 'Payment methods and settings')];
+  if (r.page === 'livemap') return [L('الخريطة الحية', 'Live map'), L('مراقبة المندوبين والمنشآت والطلبات', 'Track drivers, businesses and orders live')];
   if (r.page === 'trust') {
     const map = {
       overview: ['ملخص الثقة', 'Trust overview'], flags: ['الموقع والتوقيت', 'Location & time'], reports: ['البلاغات', 'Reports'],
@@ -92,6 +94,8 @@ function pageBody() {
   const r = S.route;
   if (r.page === 'orders') return pageOrders(r.sub);
   if (r.page === 'payments') return pagePayments();
+  if (r.page === 'paycenter') return pagePaymentCenter();
+  if (r.page === 'livemap') return pageLiveMap();
   if (r.page === 'trust') return pageTrust(r.sub || 'overview', r.id);
   if (r.page === 'reviews') return pageReviews();
   if (r.page === 'businesses') return pageBusinesses();
@@ -115,6 +119,8 @@ function shell() {
       items: [
         { key: 'orders', hash: '#/orders', ic: 'receipt', label: L('الطلبات', 'Orders'), badge: stats.active, bcls: '' },
         { key: 'payments', hash: '#/payments', ic: 'card', label: L('المدفوعات', 'Payments') },
+        { key: 'paycenter', hash: '#/paycenter', ic: 'card', label: L('مركز الدفع', 'Payment center') },
+        { key: 'livemap', hash: '#/livemap', ic: 'pin', label: L('الخريطة الحية', 'Live map') },
       ],
     },
     {
