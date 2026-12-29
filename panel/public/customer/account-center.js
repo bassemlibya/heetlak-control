@@ -726,19 +726,21 @@ ${sec(L('الشركة المالكة', 'Owning company'), L('HEETLAK جزء من
   }
   // Server-backed customer login (replaces the local demo login for the customer app).
   X.login = async function () {
-    const ph = normPh(fv('lp')), pw = fv('lw'); const g = S.lg || (S.lg = { err: '' }); g.err = '';
+    const raw = (fv('lp') || '').trim(), pw = fv('lw'); const g = S.lg || (S.lg = { err: '' }); g.err = '';
+    const em = raw.includes('@'), ph = em ? '' : normPh(raw);
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw);
     if (Date.now() < (S.lk || 0)) { render(); return; }
-    if (!phOk(ph) || !pw) { g.err = L('أدخل رقم الجوال وكلمة المرور', 'Enter your mobile number and password'); render(); return; }
+    if ((em ? !emailOk : !phOk(ph)) || !pw) { g.err = L('أدخل رقم الهاتف أو البريد الإلكتروني وكلمة المرور', 'Enter your phone number or email and password'); render(); return; }
     if (isBusy('login')) return; busy('login', 1); render();
     try {
-      await req('POST', '/api/auth/login', { phone: ph, password: pw });
+      await req('POST', '/api/auth/login', em ? { email: raw.toLowerCase(), password: pw } : { phone: ph, password: pw });
       await Repo.syncMe(); A().loaded = false; A().err = '';
       await load(true);
       S.fails = 0; S.fv = {}; S.lk = 0; g.err = '';
       S.s = { n: (S.after && S.after !== 'checkout') ? S.after : 'me' }; S.after = null;
     } catch (e) {
       if (e.code === 'network') g.err = errTxt(e);
-      else { S.fails = (S.fails || 0) + 1; if (S.fails >= 5) { S.lk = Date.now() + 30000; S.fails = 0; g.err = L('محاولات كثيرة. حاول بعد 30 ثانية.', 'Too many attempts. Try again in 30 seconds.'); setTimeout(render, 30500); } else g.err = e.code === 'locked' ? L('محاولات كثيرة. حاول لاحقاً.', 'Too many attempts. Try later.') : L('رقم الجوال أو كلمة المرور غير صحيحة', 'Incorrect mobile number or password'); }
+      else { S.fails = (S.fails || 0) + 1; if (S.fails >= 5) { S.lk = Date.now() + 30000; S.fails = 0; g.err = L('محاولات كثيرة. حاول بعد 30 ثانية.', 'Too many attempts. Try again in 30 seconds.'); setTimeout(render, 30500); } else g.err = e.code === 'locked' ? L('محاولات كثيرة. حاول لاحقاً.', 'Too many attempts. Try later.') : L('رقم الهاتف أو البريد الإلكتروني أو كلمة المرور غير صحيحة', 'Incorrect phone number, email or password'); }
     }
     busy('login', 0); save(); render();
   };
