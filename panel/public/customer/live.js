@@ -254,7 +254,18 @@
     if (S.notifs.loading || !P_() || DB.me === 'u0') return;
     S.notifs.loading = true;
     authFetch('/api/account/notifications?limit=30', { method: 'GET' }).then(function (r) {
-      S.notifs.list = (r && r.notifications) || []; S.notifs.unread = (r && r.unread) || 0;
+      var list = (r && r.notifications) || [];
+      var seen = S.notifSeen || (S.notifSeen = {});
+      var soundMap = { new_order:'new_order', order_accepted:'order_accepted', order_preparing:'order_preparing', driver_assigned:'driver_assigned', driver_nearby:'driver_nearby', order_picked_up:'order_picked_up', order_delivered:'order_delivered', payment_success:'payment_success', payment_failed:'payment_failed', new_message:'new_message', urgent_alert:'urgent_alert' };
+      list.forEach(function (n) {
+        if (n.read_at) return;
+        if (seen[n.id]) return;
+        seen[n.id] = 1;
+        var key = soundMap[n.type] || 'general_notification';
+        if (typeof playSound === 'function') playSound(key);
+      });
+      try { localStorage.setItem('h_notifSeen', JSON.stringify(seen)); } catch (e) {}
+      S.notifs.list = list; S.notifs.unread = (r && r.unread) || 0;
       if (S.s.n === 'notifs') render();
     }).catch(function () { S.notifs.list = S.notifs.list || []; }).then(function () { S.notifs.loading = false; });
   }

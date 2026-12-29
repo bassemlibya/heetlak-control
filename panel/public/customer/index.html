@@ -94,6 +94,7 @@ const ic=(n,s=22)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="no
 const mark=s=>`<svg width="${s}" height="${s}" viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8B68DE"/><stop offset="1" stop-color="#7046C7"/></linearGradient></defs><rect width="512" height="512" rx="148" fill="url(#lg)"/><g transform="translate(134 134) scale(10.08)" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a4 4 0 0 1-8 0"/><path d="M3.103 6.034h17.794"/><path d="M3.4 5.467a2 2 0 0 0-.4 1.2V20a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.667a2 2 0 0 0-.4-1.2l-2-2.667A2 2 0 0 0 17 2H7a2 2 0 0 0-1.6.8z"/></g></svg>`;
 let S={lang:LS('h_lang')||((navigator.language||'').startsWith('ar')?'ar':'en'),theme:LS('h_theme')||'auto',cart:LS('h_cart')||{},orders:LS('h_orders')||[],cp:null,cpMsg:'',f:'all',addr:0,s:{n:'home'},splash:true,campImg:LS('h_camp')&&LS('h_camp').img?LS('h_camp').img:null,campFocus:LS('h_camp')&&LS('h_camp').focus?LS('h_camp').focus:'center'};
 S.sound=S.sound||LS('h_sound')||{on:1,vol:0.7,vib:1,dnd:0,events:{}};
+S.notifSeen=S.notifSeen||LS('h_notifSeen')||{};
 const t=k=>D[k][S.lang==='ar'?0:1],nm=o=>o[S.lang],isAr=()=>S.lang==='ar';
 const m=n=>(n/1000).toFixed(3)+' '+t('cur');
 const qty=()=>Object.keys(S.cart).length;
@@ -148,7 +149,7 @@ const _soundCache={};
 let _lastSound={k:'',t:0};
 function playSound(k){const p=soundPrefs();if(!soundOn(k))return;if(_lastSound.k===k&&Date.now()-_lastSound.t<1500)return;_lastSound={k:k,t:Date.now()};try{if(!_soundCache[k]){_soundCache[k]=new Audio('assets/sounds/'+k+'.ogg');_soundCache[k].preload='auto'}const a=_soundCache[k];a.currentTime=0;a.volume=Math.max(0,Math.min(1,p.vol==null?0.7:p.vol));a.play().catch(()=>{})}catch(e){}if(p.vib&&navigator.vibrate){try{navigator.vibrate(k==='urgent_alert'?[200,100,200]:[120])}catch(e){}}}
 window.playSound=playSound;
-const save=()=>{sv2();LS('h_cart',S.cart);LS('h_orders',S.orders);LS('h_lang',S.lang);LS('h_theme',S.theme);LS('h_sound',S.sound)};
+const save=()=>{sv2();LS('h_cart',S.cart);LS('h_orders',S.orders);LS('h_lang',S.lang);LS('h_theme',S.theme);LS('h_sound',S.sound);LS('h_notifSeen',S.notifSeen)};
 Object.assign(D,{hb:['منتجات منزلية','Home-made'],rj:['المهام','Jobs'],re:['الأرباح','Earnings'],rm:['الطلبات','Orders'],rp:['المنتجات','Products'],ra:['نظرة عامة','Overview'],rc:['الإعدادات','Settings']});
 const CITIES={tri:['طرابلس','Tripoli'],ben:['بنغازي','Benghazi'],mis:['مصراتة','Misrata'],zaw:['الزاوية','Zawiya'],sab:['سبها','Sabha'],sir:['سرت','Sirte'],tob:['طبرق','Tobruk'],bay:['البيضاء','Bayda'],zli:['زليتن','Zliten'],kuf:['الكفرة','Kufra']};
 const CFG=LS('h_cfg3')||{svc:1000,pc:{wal:0,card:2.5,bank:0,yusr:1.5,masrafi:1.5,mobi:1.5,sahara:1.5},mcom:10,ccut:80,cm:[{t:['تأخر طلب #1002','Late order #1002'],ok:0},{t:['صنف ناقص','Missing item'],ok:0}],ct:Object.fromEntries(Object.keys(CITIES).map(k=>[k,{on:1,base:3000,km:700,pay:{cash:1,bank:1,wal:1,card:1,yusr:1,masrafi:1,mobi:1,sahara:1}}]))};
