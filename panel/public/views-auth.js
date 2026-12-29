@@ -16,7 +16,8 @@ function authView() {
   if (setup) {
     formHtml = `<form class="auth-form" data-form="setup" novalidate>
       <label class="field"><span>${L('الاسم', 'Your name')}</span><input class="input" name="name" data-form-field="name" value="${esc(f.name || '')}" placeholder="${L('اسم المالك', 'Owner name')}" autocomplete="name"></label>
-      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="username"></label>
+      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="email"></label>
+      <label class="field"><span>${L('رقم الهاتف', 'Phone number')}</span><input class="input" type="tel" dir="ltr" style="text-align:start" name="phone" data-form-field="phone" value="${esc(f.phone || '')}" placeholder="09X XXX XXXX" autocomplete="tel"></label>
       <label class="field"><span>${L('كلمة المرور', 'Password')}</span><input class="input" type="password" name="password" data-form-field="password" placeholder="${L('8 أحرف على الأقل', 'At least 8 characters')}" autocomplete="new-password"></label>
       <label class="field"><span>${L('تأكيد كلمة المرور', 'Confirm password')}</span><input class="input" type="password" name="password2" data-form-field="password2" placeholder="••••••••" autocomplete="new-password"></label>
       <label class="switch" style="margin-top:-2px"><input type="checkbox" data-form-field="demo" ${f.demo !== false ? 'checked' : ''}> ${L('تحميل بيانات تجريبية للاستعراض', 'Load demo data for evaluation')}</label>
@@ -26,7 +27,7 @@ function authView() {
     <p class="auth-note">${icon('lock', 14)} ${L('هذا هو الحساب الوحيد الذي يمكنه الدخول. احفظ كلمة المرور في مكان آمن.', 'This is the only account that can sign in. Keep the password safe.')}</p>`;
   } else {
     formHtml = `<form class="auth-form" data-form="login" novalidate>
-      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="username"></label>
+      <label class="field"><span>${L('رقم الهاتف أو البريد الإلكتروني', 'Phone number or email')}</span><input class="input" type="text" dir="ltr" style="text-align:start" name="ident" data-form-field="ident" value="${esc(f.ident || '')}" placeholder="${L('أدخل رقم الهاتف أو البريد الإلكتروني', 'Enter phone number or email')}" autocomplete="username"></label>
       <label class="field"><span>${L('كلمة المرور', 'Password')}</span><input class="input" type="password" name="password" data-form-field="password" placeholder="••••••••" autocomplete="current-password"></label>
       ${errBox}
       <button class="btn primary lg" type="submit" ${S.busy ? 'disabled' : ''}>${icon('lock', 18)} ${L('تسجيل الدخول', 'Sign in')}</button>

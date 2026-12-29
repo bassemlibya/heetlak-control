@@ -255,7 +255,11 @@ async function api(path, opts = {}) {
   return data;
 }
 const ERR = {
-  bad_credentials: ['البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'Incorrect email or password.'],
+  bad_credentials: ['رقم الهاتف أو البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'Incorrect phone number, email or password.'],
+  phone_taken: ['رقم الهاتف مستخدم لحساب آخر.', 'This phone number is already registered.'],
+  email_taken: ['البريد الإلكتروني مستخدم لحساب آخر.', 'This email is already registered.'],
+  email_required: ['البريد الإلكتروني مطلوب.', 'Email is required.'],
+  otp_send_failed: ['تعذّر إرسال رمز التحقق.', 'Could not send the verification code.'],
   locked: ['محاولات كثيرة. حاول بعد قليل.', 'Too many attempts. Try again shortly.'],
   unauthorized: ['انتهت الجلسة. سجّل الدخول مرة أخرى.', 'Session ended. Sign in again.'],
   setup_done: ['تم إعداد اللوحة بالفعل.', 'The panel is already set up.'],

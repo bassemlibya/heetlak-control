@@ -241,6 +241,12 @@ function pageSettings() {
     <p class="muted" style="font-size:12.5px;margin-top:10px">${L('كل إجراء يُسجَّل في سجل التدقيق. لا يمكن حذف السجل.', 'Every action is recorded in the audit log. The log cannot be deleted.')}</p>
   </div>
   <div class="card"><div class="card-head"><h3>${L(' الأمان', 'Security')}</h3></div>
+    <form data-form="changePhone" novalidate style="display:flex;flex-direction:column;gap:12px;margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--line)">
+      <div class="muted" style="font-size:12.5px">${L('يمكنك تسجيل الدخول برقم الهاتف أو البريد الإلكتروني.', 'You can sign in with your phone number or email address.')}</div>
+      <label class="field"><span>${L('رقم الهاتف', 'Phone number')}</span><input class="input" dir="ltr" style="text-align:start" type="tel" data-form-field="apPhone" value="${esc(S.form.apPhone || (S.admin && S.admin.phone) || '')}" placeholder="09X XXX XXXX" autocomplete="tel"></label>
+      <label class="field"><span>${L('كلمة المرور الحالية', 'Current password')}</span><input class="input" type="password" data-form-field="apPassword" value="${esc(S.form.apPassword || '')}" autocomplete="current-password"></label>
+      <div class="row" style="justify-content:flex-end"><button class="btn outline" type="submit" ${S.busy ? 'disabled' : ''}>${icon('user', 17)} ${L('حفظ رقم الهاتف', 'Save phone number')}</button></div>
+    </form>
     <form data-form="changePassword" novalidate style="display:flex;flex-direction:column;gap:12px">
       <label class="field"><span>${L('كلمة المرور الحالية', 'Current password')}</span><input class="input" type="password" data-form-field="cpCurrent" value="${esc(S.form.cpCurrent || '')}" autocomplete="current-password"></label>
       <label class="field"><span>${L('كلمة المرور الجديدة', 'New password')}</span><input class="input" type="password" data-form-field="cpNew" value="${esc(S.form.cpNew || '')}" autocomplete="new-password"></label>

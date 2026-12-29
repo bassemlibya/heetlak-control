@@ -116,7 +116,13 @@ async function ensureIdentitySchema(env) {
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_invitations_target ON invitations(target, status)`),
   ]);
   // Session device columns (idempotent; used by the customer account center).
-  for (const sql of ['ALTER TABLE identity_sessions ADD COLUMN user_agent TEXT', 'ALTER TABLE identity_sessions ADD COLUMN last_seen_at INTEGER']) {
+  for (const sql of [
+    'ALTER TABLE identity_sessions ADD COLUMN user_agent TEXT',
+    'ALTER TABLE identity_sessions ADD COLUMN last_seen_at INTEGER',
+    'ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE otp_codes ADD COLUMN email TEXT',
+    "ALTER TABLE otp_codes ADD COLUMN channel TEXT NOT NULL DEFAULT 'sms'",
+  ]) {
     try { await env.DB.prepare(sql).run(); } catch (e) {}
   }
   // Password recovery (email code hashes only; never the code itself).
@@ -237,10 +243,15 @@ async function register(env, body) {
   if (!phone || !/^[0-9+]{6,20}$/.test(phone.replace(/[\s-]/g, ''))) return { error: 'bad_phone' };
   if (password.length < 8) return { error: 'weak_password' };
   if (name.length < 2) return { error: 'name_required' };
-  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : null;
+  // Registration requires both a phone number and an email address.
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  if (!email) return { error: 'email_required' };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) return { error: 'bad_email' };
   // check existing
   const ex = await env.DB.prepare('SELECT id FROM users WHERE phone = ?').bind(phone).first();
   if (ex) return { error: 'phone_taken' };
+  const exm = await env.DB.prepare('SELECT id FROM users WHERE lower(email) = ?').bind(email).first();
+  if (exm) return { error: 'email_taken' };
   const { salt, hash } = await makePw(password);
   const id = uid();
   const hid = haomaId();
@@ -249,7 +260,7 @@ async function register(env, body) {
       .bind(id, hid, phone, name, email, hash, salt, 'active', 0, now()).run();
   } catch (e) { return { error: 'register_failed', detail: String(e && e.message) }; }
   await ensureDefaultRole(env, id, 'self');
-  await identityAudit(env, 'user', id, 'user_registered', 'user', id, null, JSON.stringify({ phone, name, haomaId: hid }), '');
+  await identityAudit(env, 'user', id, 'user_registered', 'user', id, null, JSON.stringify({ phone, email, name, haomaId: hid }), '');
   if (email) await notifyUserEmail(env, id, 'welcome', { name });
   return { ok: true, userId: id, haomaId: hid };
 }
@@ -283,31 +294,60 @@ async function createSession(env, request, userId, activeRole) {
   return token;
 }
 
-async function sendOtp(env, phone) {
+const OTP_FROM = 'heetlak@haoma.ly';
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+async function sendOtp(env, phone, emailRaw) {
+  const email = String(emailRaw == null ? '' : emailRaw).trim().toLowerCase();
   const code = String(Math.floor(100000 + Math.random() * 900000));
   const id = uid();
-  await env.DB.prepare('INSERT INTO otp_codes (id,phone,code,expires_at,used,created_at) VALUES (?,?,?,?,0,?)')
-    .bind(id, phone, code, now() + 10 * 60 * 1000, now()).run();
-  // send via Resala if configured
+  // Priority 1: SMS via Resala (only when the provider accepts the request).
+  let channel = '';
   const token = env && (env.RESALA_API_TOKEN || env.RESALA_TOKEN || env.RESALA_API_KEY);
   if (token) {
     try {
       const url = 'https://dev.resala.ly/api/v1/messages';
-      await fetch(url, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, content: 'HEETLAK verification code: ' + code }) });
+      const res = await fetch(url, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, content: 'HEETLAK verification code: ' + code }) });
+      if (res && res.ok) channel = 'sms';
     } catch (e) {}
   }
+  // Priority 2: email via Resend from heetlak@haoma.ly when SMS is not available or failed.
+  if (!channel && EMAIL_RE.test(email)) {
+    try {
+      const res = await sendEmail(env, {
+        to: email,
+        from: OTP_FROM,
+        subject: 'هيتلك · رمز التحقق',
+        html: `<!doctype html><html lang="ar" dir="rtl"><body style="font-family:Tahoma,Arial,sans-serif;background:#f4f5f7;padding:24px"><div style="max-width:520px;margin:auto;background:#fff;border-radius:12px;padding:24px;border:1px solid #e5e7eb"><h2 style="margin:0 0 12px">رمز التحقق</h2><p style="line-height:1.8">رمز التحقق الخاص بك صالح لمدة 10 دقائق:</p><div style="font:700 28px monospace;letter-spacing:6px;text-align:center;background:#f3f0fa;border-radius:10px;padding:12px">${code}</div><p style="color:#475569;line-height:1.7;font-size:14px">Your HEETLAK verification code. It expires in 10 minutes. If you did not request it, ignore this email.</p></div></body></html>`,
+        text: 'HEETLAK verification code: ' + code + ' (valid 10 minutes)',
+      });
+      if (res && res.ok) channel = 'email';
+    } catch (e) {}
+  }
+  if (!channel) return { error: 'otp_send_failed' };
+  await env.DB.prepare('INSERT INTO otp_codes (id,phone,email,channel,code,expires_at,used,created_at) VALUES (?,?,?,?,?,?,0,?)')
+    .bind(id, phone, email || null, channel, code, now() + 10 * 60 * 1000, now()).run();
   // Debug aid for local tests only (never enabled in production environments).
-  if (env && env.DEBUG_OTP === '1') return { ok: true, id, code };
-  return { ok: true, id };
+  if (env && env.DEBUG_OTP === '1') return { ok: true, id, code, channel };
+  return { ok: true, id, channel };
 }
 
-async function verifyOtp(env, phone, code) {
-  const row = await env.DB.prepare('SELECT * FROM otp_codes WHERE phone = ? AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(phone, code).first();
+async function verifyOtp(env, ident, code) {
+  const raw = String(ident == null ? '' : ident).trim();
+  const byEmail = raw.includes('@');
+  const row = byEmail
+    ? await env.DB.prepare('SELECT * FROM otp_codes WHERE lower(email) = ? AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(raw.toLowerCase(), code).first()
+    : await env.DB.prepare('SELECT * FROM otp_codes WHERE phone = ? AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(raw, code).first();
   if (!row) return { error: 'bad_code' };
   if (row.expires_at < now()) return { error: 'code_expired' };
   await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
-  await env.DB.prepare('UPDATE users SET phone_verified = 1 WHERE phone = ?').bind(phone).run();
-  return { ok: true };
+  const viaEmail = row.channel === 'email' || byEmail;
+  if (viaEmail) {
+    await env.DB.prepare('UPDATE users SET email_verified = 1 WHERE lower(email) = ?').bind(String(row.email || raw).toLowerCase()).run();
+  } else {
+    await env.DB.prepare('UPDATE users SET phone_verified = 1 WHERE phone = ?').bind(row.phone || raw).run();
+  }
+  return { ok: true, channel: viaEmail ? 'email' : 'sms' };
 }
 
 /* Password recovery: email a 6-digit code via Resend, store only its hash. */

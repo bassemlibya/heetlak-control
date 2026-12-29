@@ -250,6 +250,7 @@ export async function handleAccountApi(request, env, url, path, method) {
     const tf = await ID.throttleFail(env, 'otp:' + np, 6, 10 * 60 * 1000);
     if (tf.locked) return bad('locked', 429);
     const r = await ID.sendOtp(env, np);
+    if (r && r.error) return bad(r.error, 503);
     return ok(r);
   }
   if (method === 'POST' && path === '/api/account/phone/confirm') {

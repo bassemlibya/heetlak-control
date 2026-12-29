@@ -21,6 +21,8 @@
       bad_avatar: ['الصورة غير مقبولة أو كبيرة جداً.', 'The image is not accepted or is too large.'],
       bad_phone: ['أدخل رقماً ليبياً صحيحاً (مثال 0912345678).', 'Enter a valid Libyan number (e.g. 0912345678).'],
       phone_taken: ['هذا الرقم مسجّل لحساب آخر.', 'This number belongs to another account.'],
+      email_taken: ['هذا البريد مسجّل لحساب آخر.', 'This email belongs to another account.'],
+      otp_send_failed: ['تعذّر إرسال رمز التحقق.', 'Could not send the verification code.'],
       same_phone: ['هذا هو رقمك الحالي.', 'This is already your current number.'],
       bad_code: ['الرمز غير صحيح.', 'Incorrect code.'],
       code_expired: ['انتهت صلاحية الرمز. أعد الإرسال.', 'The code expired. Send it again.'],
