@@ -4,6 +4,7 @@
  */
 'use strict';
 import * as PUSH from './push.js';
+import * as FCM from './fcm.js';
 import * as ID from './identity.js';
 
 const now = () => Date.now();
@@ -153,6 +154,11 @@ export async function ensureCommerceSchema(env) {
       user_agent TEXT, role TEXT, created_at INTEGER NOT NULL, last_used INTEGER, revoked_at INTEGER)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id, revoked_at)'),
     env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_push_subs_endpoint ON push_subscriptions(endpoint)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS fcm_tokens (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'android',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_fcm_tokens_token ON fcm_tokens(token)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_fcm_tokens_user ON fcm_tokens(user_id)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS notification_preferences (
       user_id TEXT PRIMARY KEY, prefs TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS notification_events (
@@ -215,6 +221,11 @@ export async function notify(env, userId, type, titleAr, titleEn, bodyAr, bodyEn
     const pushPayload = { title: titleAr || '', body: bodyAr || '', type, order_id: orderId || null, notification_id: nid, urgent: pr >= 2, url: '/?n=' + encodeURIComponent(nid) };
     await PUSH.sendPushToUser(env, userId, pushPayload);
   } catch (e) { console.error('push err', e && e.message); }
+  // FCM (Android, best-effort).
+  try {
+    const fcmMsg = { notification: { title: titleAr || '', body: bodyAr || '' }, data: { type: String(type || ''), order_id: String(orderId || ''), notification_id: String(nid), url: '/?n=' + encodeURIComponent(nid) } };
+    await FCM.sendFcmToUser(env, userId, fcmMsg);
+  } catch (e) { console.error('fcm err', e && e.message); }
 }
 
 /* ---------- catalog ---------- */
@@ -667,7 +678,7 @@ async function liveMapOrders(env) {
 export async function handleCommerceApi(request, env, url, path, method) {
   const isCatalog = path === '/api/catalog' || path.startsWith('/api/catalog/');
   const isAdmin = path.startsWith('/api/admin/');
-  const isAccountOrders = path.startsWith('/api/account/orders') || path.startsWith('/api/account/notifications') || path === '/api/account/coupon' || path.startsWith('/api/account/notification-preferences') || path.startsWith('/api/account/push');
+  const isAccountOrders = path.startsWith('/api/account/orders') || path.startsWith('/api/account/notifications') || path === '/api/account/coupon' || path.startsWith('/api/account/notification-preferences') || path.startsWith('/api/account/push') || path.startsWith('/api/account/fcm');
   const isDriverLoc = path === '/api/driver/location';
   const isDriverOrders = path === '/api/driver/orders';
   const isMerchantOrders = path === '/api/merchant/orders';
@@ -835,6 +846,38 @@ export async function handleCommerceApi(request, env, url, path, method) {
     if (method === 'GET' && path === '/api/account/push/subscriptions') {
       const rows = await env.DB.prepare('SELECT id, endpoint, user_agent, role, created_at, last_used, revoked_at FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC').bind(U).all();
       return ok({ subscriptions: rows.results || [] });
+    }
+    // ---- FCM (Android) token registration ----
+    if (method === 'POST' && path === '/api/account/fcm/register') {
+      const parsed = await readBody(request);
+      if (parsed.error) return ok({ error: parsed.error }, 400);
+      const p = parsed.body || {};
+      const token = (typeof p.token === 'string') ? p.token.trim() : '';
+      const platform = (typeof p.platform === 'string') ? p.platform.trim().slice(0, 20) : 'android';
+      if (!token || token.length < 10 || token.length > 4096) return ok({ error: 'bad_token' }, 400);
+      const ts = now();
+      const id = uid('ft');
+      try {
+        await env.DB.prepare('INSERT INTO fcm_tokens (id,user_id,token,platform,created_at,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET user_id=excluded.user_id, platform=excluded.platform, updated_at=excluded.updated_at')
+          .bind(id, U, token, platform, ts, ts).run();
+      } catch (e) {
+        const ex = await env.DB.prepare('SELECT id FROM fcm_tokens WHERE token = ?').bind(token).first();
+        if (ex) await env.DB.prepare('UPDATE fcm_tokens SET user_id=?, platform=?, updated_at=? WHERE token=?').bind(U, platform, ts, token).run();
+        else await env.DB.prepare('INSERT INTO fcm_tokens (id,user_id,token,platform,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id, U, token, platform, ts, ts).run();
+      }
+      return ok({ ok: true });
+    }
+    if (method === 'POST' && path === '/api/account/fcm/unregister') {
+      const parsed = await readBody(request);
+      const p = (parsed && parsed.body) ? parsed.body : {};
+      const token = (typeof p.token === 'string') ? p.token.trim() : '';
+      if (token) await env.DB.prepare('DELETE FROM fcm_tokens WHERE user_id = ? AND token = ?').bind(U, token).run();
+      else await env.DB.prepare('DELETE FROM fcm_tokens WHERE user_id = ?').bind(U).run();
+      return ok({ ok: true });
+    }
+    if (method === 'GET' && path === '/api/account/fcm/tokens') {
+      const rows = await env.DB.prepare('SELECT id, platform, created_at, updated_at FROM fcm_tokens WHERE user_id = ? ORDER BY updated_at DESC').bind(U).all();
+      return ok({ tokens: rows.results || [] });
     }
     // ---- notification preferences ----
     if (method === 'GET' && path === '/api/account/notification-preferences') {
