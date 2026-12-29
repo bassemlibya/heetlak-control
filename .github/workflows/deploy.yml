@@ -22,6 +22,18 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy --config panel/wrangler.production.toml --var GIT_SHA:${{ github.sha }}
+      - name: Purge Cloudflare edge cache
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          zid=$(curl -fsS -H "Authorization: Bearer $CF_TOKEN" "https://api.cloudflare.com/client/v4/zones?name=haoma.ly" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);process.stdout.write((j.result&&j.result[0]&&j.result[0].id)||'')}catch(e){process.stdout.write('')}})")
+          if [ -z "$zid" ]; then
+            echo "::error::Could not find Cloudflare zone haoma.ly. Check CLOUDFLARE_API_TOKEN permissions for Zone:Read and Cache Purge."
+            exit 1
+          fi
+          resp=$(curl -sS -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" "https://api.cloudflare.com/client/v4/zones/$zid/purge_cache" --data '{"purge_everything":true}')
+          printf '%s' "$resp" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.success){console.error('Cache purge failed: '+JSON.stringify(j.errors||j));process.exit(1)}console.log('Cloudflare cache purged for zone haoma.ly')})"
       - name: Verify published API matches this commit
         env:
           EXPECTED_SHA: ${{ github.sha }}
@@ -53,3 +65,10 @@ jobs:
               exit 1
             fi
           done
+          # heetlak.haoma.ly must serve the customer app, not the admin panel.
+          root_title=$(curl -fsS --max-time 20 https://heetlak.haoma.ly/ | grep -o '<title>[^<]*</title>' | head -1 || true)
+          echo "heetlak.haoma.ly title: $root_title"
+          if ! printf '%s' "$root_title" | grep -q 'هيتلك'; then
+            echo "::error::heetlak.haoma.ly root does not serve the customer app. Check edge cache or Worker host routing."
+            exit 1
+          fi

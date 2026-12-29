@@ -1199,7 +1199,13 @@ async function handleStatic(request, env) {
   }
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(PAGE_SEC)) out.headers.set(k, v);
-  if (!isAsset) out.headers.set('cache-control', 'no-cache');
+  // Pages must never be cached at the edge: the same Worker serves both
+  // admin.haoma.ly and heetlak.haoma.ly from different HTML documents.
+  if (!isAsset) {
+    out.headers.set('cache-control', 'no-store, max-age=0');
+    out.headers.delete('etag');
+    out.headers.delete('last-modified');
+  }
   return out;
 }
 
