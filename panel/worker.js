@@ -430,6 +430,7 @@ async function handleApi(request, env) {
   const method = request.method.toUpperCase();
   await ensureSchema(env);
 
+
   // Commerce core: catalog, server-priced orders, notifications, admin orders/stores/products/drivers.
   try {
     const commRes = await CO.handleCommerceApi(request, env, url, path, method);

@@ -20,3 +20,8 @@ database_id = "73debe42-594c-449e-8ea7-2c2ffc4500a9"
 pattern = "admin.haoma.ly"
 zone_name = "haoma.ly"
 custom_domain = true
+
+[[routes]]
+pattern = "heetlak.haoma.ly"
+zone_name = "haoma.ly"
+custom_domain = true
