@@ -411,21 +411,27 @@ async function verifyOtp(env, phone, code, purpose) {
   const codeHash = await sha256(c);
   // find latest unused otp for phone+purpose
   const row = await env.DB.prepare('SELECT * FROM otp_codes WHERE phone = ? AND purpose = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(p, purpose).first();
-  if (!row) return { error: 'bad_code' };
-  if (row.expires_at < now()) return { error: 'code_expired' };
-  if ((row.attempts || 0) >= 5) {
-    await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
-    return { error: 'too_many_attempts' };
-  }
-  // compare hash (support legacy plaintext rows)
-  const storedHash = row.code_hash || (row.code ? await sha256(row.code) : '');
-  // constant-time compare via safeEq on hex strings
-  if (!safeEq(storedHash, codeHash)) {
-    await env.DB.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?').bind(row.id).run();
-    return { error: 'bad_code' };
-  }
-  await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
-  if (purpose === 'registration' || purpose === 'verify_phone') {
+   if (!row) return { error: 'bad_code' };
+   if (row.expires_at < now()) {
+     await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ? AND used = 0').bind(row.id).run();
+     return { error: 'code_expired' };
+   }
+   if ((row.attempts || 0) >= 5) {
+     await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ? AND used = 0').bind(row.id).run();
+     return { error: 'too_many_attempts' };
+   }
+   // compare hash (support legacy plaintext rows)
+   const storedHash = row.code_hash || (row.code ? await sha256(row.code) : '');
+   // constant-time compare via safeEq on hex strings
+   if (!safeEq(storedHash, codeHash)) {
+     await env.DB.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ? AND used = 0').bind(row.id).run();
+     return { error: 'bad_code' };
+   }
+   // Atomic consume: prevents concurrent replay (second caller gets 0 changes).
+   const consume = await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ? AND used = 0').bind(row.id).run();
+   const changed = (consume && consume.meta && typeof consume.meta.changes === 'number') ? consume.meta.changes : 1;
+   if (!changed) return { error: 'bad_code' };
+   if (purpose === 'registration' || purpose === 'verify_phone') {
     await env.DB.prepare('UPDATE users SET phone_verified = 1 WHERE phone = ?').bind(p).run();
   }
   return { ok: true };

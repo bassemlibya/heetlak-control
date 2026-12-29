@@ -249,7 +249,7 @@ export async function handleAccountApi(request, env, url, path, method) {
     if (tc && tc.error === 'locked') return bad('locked', 429);
     const tf = await ID.throttleFail(env, 'otp:' + np, 6, 10 * 60 * 1000);
     if (tf.locked) return bad('locked', 429);
-    const r = await ID.sendOtp(env, np);
+    const r = await ID.sendOtp(env, np, 'verify_phone');
     return ok(r);
   }
   if (method === 'POST' && path === '/api/account/phone/confirm') {
@@ -258,12 +258,10 @@ export async function handleAccountApi(request, env, url, path, method) {
     const p = parsed.body || {};
     const np = str(p.new_phone, 20), code = str(p.code, 10);
     if (!phoneOk(np) || !/^\d{4}$/.test(code)) return bad('bad_code', 400);
-    const row = await env.DB.prepare('SELECT * FROM otp_codes WHERE phone = ? AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1').bind(np, code).first();
-    if (!row) return bad('bad_code', 400);
-    if (row.expires_at < now()) return bad('code_expired', 400);
+    const vr = await ID.verifyOtp(env, np, code, 'verify_phone');
+    if (vr && vr.error) return bad(vr.error, 400);
     const ex = await env.DB.prepare('SELECT id FROM users WHERE phone = ?').bind(np).first();
     if (ex) return bad('phone_taken', 409);
-    await env.DB.prepare('UPDATE otp_codes SET used = 1 WHERE id = ?').bind(row.id).run();
     await env.DB.prepare('UPDATE users SET phone = ?, phone_verified = 1 WHERE id = ?').bind(np, U).run();
     await ID.throttleClear(env, 'otp:' + np);
     await ID.identityAudit(env, 'user', U, 'phone_changed', 'user', U, session.phone, np, 'customer_account');

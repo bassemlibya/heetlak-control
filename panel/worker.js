@@ -651,7 +651,7 @@ async function handleApi(request, env) {
     const p = parsed.body || {};
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
     const password = typeof p.password === 'string' ? p.password : '';
-    const tkey = 'login:' + phone;
+    const tkey = 'login:' + (ID.normalizePhone ? ID.normalizePhone(phone) : phone);
     const tc = await ID.throttleCheck(env, tkey);
     if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     const r = await ID.login(env, phone, password);
