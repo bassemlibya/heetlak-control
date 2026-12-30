@@ -1162,15 +1162,28 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const name_ar = str(p.name_ar, 80);
     const name_en = str(p.name_en, 80) || name_ar;
     const owner = str(p.owner_user_id, 80);
-    if (!type || name_ar.length < 2 || !owner) return ok({ error: 'bad_request' }, 400);
-    const r = await ID.createBusiness(env, { type, name_ar, name_en, city: str(p.city, 30) || 'tri', owner_user_id: owner }, admin.email);
-    if (r.error) return ok({ error: r.error }, 400);
+    if (!type || name_ar.length < 2) return ok({ error: 'bad_request' }, 400);
+    let bid = '';
+    const city = str(p.city, 30) || 'tri';
+    if (owner) {
+      const r = await ID.createBusiness(env, { type, name_ar, name_en, city, owner_user_id: owner }, admin.email);
+      if (r.error) return ok({ error: r.error }, 400);
+      bid = r.id;
+    } else {
+      // Admin-owned store: created by the panel without a merchant user account.
+      bid = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      await env.DB.prepare('INSERT INTO businesses (id,type,name_ar,name_en,city,owner_user_id,status,created_at) VALUES (?,?,?,?,?,?,?,?)')
+        .bind(bid, type, name_ar, name_en, city, '', 'active', now()).run();
+      await ID.identityAudit(env, 'admin', admin.email, 'business_created', 'business', bid, null, JSON.stringify({ type, name_ar, owner_user_id: '', admin_owned: true }), '');
+    }
     const fee = intIn(p.delivery_fee, 0, 1000000);
-    const lat = (p.lat === null || p.lat === undefined || p.lat === '') ? null : (Number.isFinite(+p.lat) ? +p.lat : null);
-    const lng = (p.lng === null || p.lng === undefined || p.lng === '') ? null : (Number.isFinite(+p.lng) ? +p.lng : null);
-    await env.DB.prepare('UPDATE businesses SET eta = ?, icon = ?, delivery_fee = ?, phone = ?, is_open = ?, status = ?, lat = ?, lng = ? WHERE id = ?')
-      .bind(str(p.eta, 20) || '30–45', str(p.icon, 20) || 'store', fee === null ? 0 : fee, str(p.phone, 30), p.is_open ? 0 : 1, 'active', lat, lng, r.id).run();
-    return ok({ ok: true, id: r.id });
+    const lat = (p.lat === null || p.lat === undefined || p.lat === '') ? null : (Number.isFinite(+p.lat) && +p.lat >= -90 && +p.lat <= 90 ? +p.lat : null);
+    const lng = (p.lng === null || p.lng === undefined || p.lng === '') ? null : (Number.isFinite(+p.lng) && +p.lng >= -180 && +p.lng <= 180 ? +p.lng : null);
+    const is_open = (p.is_open === 0 || p.is_open === false) ? 0 : 1;
+    await env.DB.prepare('UPDATE businesses SET eta = ?, icon = ?, delivery_fee = ?, phone = ?, is_open = ?, status = ?, lat = ?, lng = ?, description = ? WHERE id = ?')
+      .bind(str(p.eta, 20) || '30–45', str(p.icon, 20) || 'store', fee === null ? 0 : fee, str(p.phone, 30), is_open, 'active', lat, lng, str(p.description, 500), bid).run();
+    await ID.identityAudit(env, 'admin', admin.email, 'business_created', 'business', bid, null, JSON.stringify({ type, name_ar, owner_user_id: owner, delivery_fee: fee || 0 }), 'commerce');
+    return ok({ ok: true, id: bid });
   }
   const sm = path.match(/^\/api\/admin\/stores\/([^/]+)$/);
   if (sm && (method === 'PUT' || method === 'DELETE')) {

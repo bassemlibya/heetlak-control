@@ -82,6 +82,7 @@ function pageMeta() {
   }
   if (r.page === 'reviews') return [L('مراجعة المحتوى', 'Content review'), L('الأيقونات والأغلفة والوصفات', 'Icons, covers and prescriptions')];
   if (r.page === 'businesses') return [L('إدارة الأنشطة التجارية', 'Business management'), L('المتاجر والأعمال المنزلية والمتسوق الذكي وطلبات الانضمام', 'Stores, home businesses, Smart Shopper and join requests')];
+  if (r.page === 'products') return [L('المنتجات', 'Products'), L('إضافة وتعديل منتجات المتاجر والأسعار والمخزون', 'Add, edit, price and stock products')];
   if (r.page === 'users') return [L('المستخدمون والأدوار', 'Users & roles'), L('الحسابات وصلاحياتها', 'Accounts and permissions')];
   if (r.page === 'settings') return [L('الإعدادات', 'Settings'), L('العمولات والتوصيل وHEETLAK TRUST', 'Commission, delivery and HEETLAK TRUST')];
   if (r.page === 'campaigns') return [L('الحملات', 'Campaigns'), L('صورة Header الشاشة الرئيسية', 'Home header image')];
@@ -99,6 +100,7 @@ function pageBody() {
   if (r.page === 'trust') return pageTrust(r.sub || 'overview', r.id);
   if (r.page === 'reviews') return pageReviews();
   if (r.page === 'businesses') return pageBusinesses();
+  if (r.page === 'products') return pageProducts();
   if (r.page === 'users') return pageUsers();
   if (r.page === 'settings') return pageSettings();
   if (r.page === 'campaigns') return pageCampaigns();
@@ -139,6 +141,7 @@ function shell() {
       items: [
         { key: 'reviews', hash: '#/reviews', ic: 'image', label: L('مراجعة المحتوى', 'Content review'), badge: stats.pendingReviews, bcls: 'warn' },
         { key: 'businesses', hash: '#/businesses', ic: 'store', label: L('إدارة الأنشطة', 'Business management') },
+        { key: 'products', hash: '#/products', ic: 'bag', label: L('المنتجات', 'Products') },
         { key: 'users', hash: '#/users', ic: 'users', label: L('المستخدمون', 'Users') },
         { key: 'settings', hash: '#/settings', ic: 'gear', label: L('الإعدادات', 'Settings') },
         { key: 'campaigns', hash: '#/campaigns', ic: 'image', label: L('الحملات', 'Campaigns') },
