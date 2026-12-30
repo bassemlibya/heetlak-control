@@ -47,6 +47,7 @@
   async function loadDrivers() { try { const r = await api2('/admin/drivers', 'GET'); LV.drivers = r.drivers || []; } catch (e) { LV.drivers = []; } }
   async function loadNotifs() { try { const r = await api2('/admin/notifications', 'GET'); LV.notifs = r.notifications || []; } catch (e) { LV.notifs = []; } }
   async function loadSettings() { try { const r = await api2('/admin/settings', 'GET'); LV.settings = r.settings || {}; } catch (e) { LV.settings = {}; } }
+  async function loadDevices() { try { LV.devices = await api2('/admin/devices', 'GET'); } catch (e) { LV.devices = { devices: [], total: 0, active: 0, configured: false, err: true }; } }
 
   function refreshAll() { loadOrders(); loadStores(); loadDrivers(); loadNotifs(); loadSettings(); }
 
@@ -202,18 +203,21 @@
 
   /* ---------- stores & products ---------- */
   let lvProdStore = '';
+  let lvShowArchived = false;
   function pageBusinesses() {
     if (!LV.stores) { loadStores(); loadDrivers(); return `<div class="card"><div class="empty"><span class="spinner"></span></div></div>`; }
     if (!LV.products) loadProducts();
     const list = LV.stores || [];
     const prods = LV.products || [];
     const owners = LV.owners || [];
-    const ps = lvProdStore || (list[0] && list[0].id) || '';
+    const visible = list.filter((b) => lvShowArchived || b.status !== 'archived');
+    const archivedCount = list.filter((b) => b.status === 'archived').length;
+    const ps = lvProdStore || ((visible[0] || list[0]) && (visible[0] || list[0]).id) || '';
     const btypes = { rest: L('مطعم', 'Restaurant'), groc: L('سوق', 'Grocery'), phar: L('صيدلية', 'Pharmacy'), ret: L('متجر', 'Store'), hb: L('عمل منزلي', 'Home business') };
-    const cards = list.map((b) => {
+    const cards = visible.map((b) => {
       const bp = prods.filter((p) => p.business_id === b.id);
       return `<div class="card" style="display:flex;flex-direction:column;gap:10px">
-        <div class="row"><span class="b-ic ${esc(b.type || 'ret')}" style="width:42px;height:42px;border-radius:12px">${icon(BIZ_ICON[b.type] || 'store', 20)}</span><div style="flex:1;min-width:0"><b style="display:block">${esc(L(b.name_ar, b.name_en || b.name_ar))}</b><span class="muted" style="font-size:12px">${esc(btypes[b.type] || b.type)} · ${esc(b.city || '—')}</span></div>${b.status === 'active' ? `<span class="pill ${b.is_open ? 'ok' : 'err'}">${b.is_open ? L('مفتوح', 'Open') : L('مغلق', 'Closed')}</span>` : `<span class="pill">${L('موقوف', 'Suspended')}</span>`}</div>
+        <div class="row"><span class="b-ic ${esc(b.type || 'ret')}" style="width:42px;height:42px;border-radius:12px">${icon(BIZ_ICON[b.type] || 'store', 20)}</span><div style="flex:1;min-width:0"><b style="display:block">${esc(L(b.name_ar, b.name_en || b.name_ar))}</b><span class="muted" style="font-size:12px">${esc(btypes[b.type] || b.type)} · ${esc(b.city || '—')}</span></div>${b.status === 'archived' ? `<span class="pill">${L('مؤرشف', 'Archived')}</span>` : (b.status === 'active' ? `<span class="pill ${b.is_open ? 'ok' : 'err'}">${b.is_open ? L('مفتوح', 'Open') : L('مغلق', 'Closed')}</span>` : `<span class="pill">${L('موقوف', 'Suspended')}</span>`)}</div>
         <div class="kv">
           <div class="kv-row"><span>${L('رسم التوصيل', 'Delivery fee')}</span><span class="num">${money(b.delivery_fee || 0)}</span></div>
           <div class="kv-row"><span>${L('مدة التحضير', 'ETA')}</span><span><bdi dir="ltr">${esc(b.eta || '')}</bdi></span></div>
@@ -225,6 +229,7 @@
           <button class="btn sm outline" data-live="storeEdit" data-id="${esc(b.id)}">${icon('gear', 15)} ${L('تعديل الرسوم', 'Edit fee')}</button>
           <button class="btn sm outline" data-live="bizAssignOwner" data-id="${esc(b.id)}">${icon('user', 15)} ${L('إسناد مالك', 'Assign owner')}</button>
           ${b.status === 'active' ? `<button class="btn sm danger" data-live="storeSuspend" data-id="${esc(b.id)}">${icon('trash', 15)} ${L('إيقاف', 'Suspend')}</button>` : `<button class="btn sm ok" data-live="storeResume" data-id="${esc(b.id)}">${L('إعادة تفعيل', 'Reactivate')}</button>`}
+          ${b.status !== 'archived' ? `<button class="btn sm outline" data-live="storeArchive" data-id="${esc(b.id)}">${icon('trash', 15)} ${L('أرشفة', 'Archive')}</button>` : `<button class="btn sm ok" data-live="storeUnarchive" data-id="${esc(b.id)}">${L('استعادة', 'Restore')}</button>`}
         </div>
       </div>`;
     }).join('');
@@ -236,6 +241,7 @@
       <td><button class="btn sm outline" data-live="prodSave" data-id="${esc(p.id)}">${L('حفظ السعر', 'Save price')}</button></td>
     </tr>`).join('') : '';
     return `<div class="page-head"><div class="grow"><h2>${L('الأنشطة والمتاجر', 'Stores & businesses')}</h2><p>${L('المتاجر والمطاعم والصيدليات والأنشطة المنزلية التي تظهر في تطبيق العميل.', 'Stores, restaurants, pharmacies and home businesses shown in the customer app.')}</p></div></div>
+    <div class="row wrap" style="gap:8px;margin-bottom:8px">${archivedCount ? `<button class="chip ${lvShowArchived ? 'on' : ''}" data-live="storeShowArch">${L('المؤرشفة', 'Archived')} <span class="cnt">${archivedCount}</span></button>` : ''}</div>
     <div class="grid g2">${cards || `<div class="card"><div class="empty">${icon('store', 32)}<span>${L('لا أنشطة بعد. أضف أول متجر.', 'No businesses yet. Add the first store.')}</span></div></div>`}</div>
 
     ${curStore ? `<div class="card" style="margin-top:14px"><div class="card-head"><h3>${L('منتجات', 'Products')} · ${esc(L(curStore.name_ar, curStore.name_en || curStore.name_ar))}</h3><span class="muted">${L('السعر بالدينار الليبي. التغييرات تظهر مباشرة في التطبيق.', 'Price in LYD. Changes appear in the app immediately.')}</span></div>
@@ -330,6 +336,22 @@
     return `<div class="page-head"><div class="grow"><h2>${L('المستخدمون والأدوار', 'Users & roles')}</h2><p>${L('حسابات العملاء الحقيقية المسجّلة في تطبيق HEETLAK.', 'Real customer accounts registered in the HEETLAK app.')}</p></div></div>${pageD1Users()}${d1DetailHtml()}`;
   }
 
+  function pushCard() {
+    if (!LV.devices) { loadDevices(); return `<div class="card" style="margin-top:14px"><div class="empty"><span class="spinner"></span></div></div>`; }
+    const d = LV.devices || {};
+    const devices = d.devices || [];
+    const users = (S.data && S.data.state && S.data.state.users) || [];
+    return `<div class="card" style="margin-top:14px">
+      <div class="card-head"><h3>${L('الأجهزة المسجلة (FCM)', 'Registered devices (FCM)')}</h3><span class="muted">${L('تطبيق أندرويد', 'Android app')}</span></div>
+      ${devices.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${L('المستخدم', 'User')}</th><th>${L('المنصة', 'Platform')}</th><th>${L('التطبيق', 'App')}</th><th>${L('الحالة', 'Status')}</th><th>${L('آخر تحديث', 'Last update')}</th></tr></thead><tbody>${devices.map((x) => `<tr><td><b>${esc(x.user_name || x.user_id)}</b><span class="sub num" dir="ltr">${esc(x.user_phone || '')}</span></td><td class="num" dir="ltr">${esc(x.platform)}</td><td class="num" dir="ltr">${esc(x.app)}</td><td>${x.active ? `<span class="pill ok">${L('نشط', 'Active')}</span>` : `<span class="pill">${L('غير نشط', 'Inactive')}</span>`}</td><td class="num">${fmtDT(x.updated_at)}</td></tr>`).join('')}</tbody></table></div>` : `<div class="muted" style="font-size:13px">${L('لا أجهزة مسجلة بعد. سجّل الدخول من تطبيق أندرويد واسمح بالإشعارات.', 'No devices yet. Sign in from the Android app and allow notifications.')}</div>`}
+      ${users.length ? `<form data-live="pushTest" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
+        <select class="input" name="user_id" style="width:auto;min-width:160px">${users.slice(0, 40).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('')}</select>
+        <input class="input" name="title" placeholder="${L('عنوان الإشعار', 'Notification title')}" value="${esc(L('إشعار تجريبي', 'Test notification'))}" style="flex:1;min-width:140px">
+        <input class="input" name="body" placeholder="${L('نص الإشعار', 'Notification text')}" style="flex:2;min-width:160px">
+        <button class="btn primary" type="submit" style="width:auto">${icon('bell', 16)} ${L('إرسال إشعار تجريبي', 'Send test push')}</button>
+      </form>` : ''}
+    </div>`;
+  }
   /* ---------- settings ---------- */
   function pageSettings() {
     if (!LV.settings) { loadSettings(); return `<div class="card"><div class="empty"><span class="spinner"></span></div></div>`; }
@@ -365,7 +387,8 @@
         <input class="input" data-form-field="catEn" dir="ltr" placeholder="Name (English)" style="flex:1;min-width:140px" value="${esc(S.form.catEn || '')}">
         <button class="btn primary" type="submit" style="width:auto">${icon('plus', 15)} ${L('إضافة', 'Add')}</button>
       </form>
-    </div>`;
+    </div>
+    ${pushCard()}`;
   }
 
 
@@ -799,6 +822,9 @@
     if (act === 'storeOpen') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { is_open: +arg }); await loadStores(); }); return; }
     if (act === 'storeSuspend') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'DELETE'); toast(L('تم إيقاف المتجر', 'Store suspended'), 'ok'); await loadStores(); }); return; }
     if (act === 'storeResume') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { status: 'active', is_open: 1 }); toast(L('تم إعادة التفعيل', 'Store reactivated'), 'ok'); await loadStores(); }); return; }
+    if (act === 'storeArchive') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { status: 'archived' }); toast(L('تمت الأرشفة', 'Archived'), 'ok'); await loadStores(); await loadProducts(); render(); }); return; }
+    if (act === 'storeUnarchive') { await run(async () => { await api2('/admin/stores/' + encodeURIComponent(id), 'PUT', { status: 'active' }); toast(L('تمت الاستعادة', 'Restored'), 'ok'); await loadStores(); await loadProducts(); render(); }); return; }
+    if (act === 'storeShowArch') { lvShowArchived = !lvShowArchived; render(); return; }
     if (act === 'prodAvail') { await run(async () => { await api2('/admin/products/' + encodeURIComponent(id), 'PUT', { available: +arg }); await loadProducts(); render(); }); return; }
     if (act === 'prodSave') {
       const inp = document.querySelector('[data-live-price="' + (window.CSS ? CSS.escape(id) : id) + '"]');
@@ -843,6 +869,11 @@
     if (kind === 'prodAdd') {
       const body = { business_id: String(fd.get('business_id') || ''), name_ar: String(fd.get('name_ar') || '').trim(), name_en: String(fd.get('name_en') || '').trim(), price: Math.round((+(fd.get('price') || 0)) * 1000) };
       await run(async () => { await api2('/admin/products', 'POST', body); toast(L('تمت إضافة المنتج', 'Product added'), 'ok'); await loadProducts(); render(); });
+      return;
+    }
+    if (kind === 'pushTest') {
+      const body = { user_id: String(fd.get('user_id') || ''), title: String(fd.get('title') || ''), body: String(fd.get('body') || '') };
+      await run(async () => { const r = await api2('/admin/push/test', 'POST', body); toast(r && r.ok ? L('تم الإرسال', 'Sent') : L('فشل', 'Failed'), r && r.ok ? 'ok' : 'err'); });
       return;
     }
     if (kind === 'settingsSave') {
