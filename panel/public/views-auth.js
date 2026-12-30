@@ -70,7 +70,7 @@ function pageMeta() {
   if (r.page === 'orders') return r.sub ? [L(`الطلب #${r.sub}`, `Order #${r.sub}`), L('تفاصيل الطلب وتوثيق التسليم', 'Order details and delivery record')] : [L('الطلبات', 'Orders'), L('كل الطلبات والحالات والمدفوعات', 'All orders, statuses and payments')];
   if (r.page === 'payments') return [L('المدفوعات', 'Payments'), L('الإيصالات والاسترداد', 'Receipts and refunds')];
   if (r.page === 'paycenter') return [L('مركز الدفع', 'Payment center'), L('طرق الدفع وإعداداتها', 'Payment methods and settings')];
-  if (r.page === 'livemap') return [L('الخريطة الحية', 'Live map'), L('مراقبة المندوبين والمنشآت والطلبات', 'Track drivers, businesses and orders live')];
+  if (r.page === 'livemap') return [L('HEETLAK LIVE', 'HEETLAK LIVE'), L('مركز العمليات الجغرافي والقيادة في الوقت الفعلي', 'Real-time operations & geolocation command center')];
   if (r.page === 'trust') {
     const map = {
       overview: ['ملخص الثقة', 'Trust overview'], flags: ['الموقع والتوقيت', 'Location & time'], reports: ['البلاغات', 'Reports'],
@@ -81,7 +81,8 @@ function pageMeta() {
     return [L(m[0], m[1]), 'HEETLAK TRUST'];
   }
   if (r.page === 'reviews') return [L('مراجعة المحتوى', 'Content review'), L('الأيقونات والأغلفة والوصفات', 'Icons, covers and prescriptions')];
-  if (r.page === 'businesses') return [L('الأنشطة', 'Businesses'), L('المتاجر والمطاعم والصيدليات والعمل المنزلي', 'Stores, restaurants, pharmacies and home businesses')];
+  if (r.page === 'businesses') return [L('إدارة الأنشطة التجارية', 'Business management'), L('المتاجر والأعمال المنزلية والمتسوق الذكي وطلبات الانضمام', 'Stores, home businesses, Smart Shopper and join requests')];
+  if (r.page === 'products') return [L('المنتجات', 'Products'), L('إضافة وتعديل منتجات المتاجر والأسعار والمخزون', 'Add, edit, price and stock products')];
   if (r.page === 'users') return [L('المستخدمون والأدوار', 'Users & roles'), L('الحسابات وصلاحياتها', 'Accounts and permissions')];
   if (r.page === 'settings') return [L('الإعدادات', 'Settings'), L('العمولات والتوصيل وHEETLAK TRUST', 'Commission, delivery and HEETLAK TRUST')];
   if (r.page === 'campaigns') return [L('الحملات', 'Campaigns'), L('صورة Header الشاشة الرئيسية', 'Home header image')];
@@ -99,6 +100,7 @@ function pageBody() {
   if (r.page === 'trust') return pageTrust(r.sub || 'overview', r.id);
   if (r.page === 'reviews') return pageReviews();
   if (r.page === 'businesses') return pageBusinesses();
+  if (r.page === 'products') return pageProducts();
   if (r.page === 'users') return pageUsers();
   if (r.page === 'settings') return pageSettings();
   if (r.page === 'campaigns') return pageCampaigns();
@@ -120,7 +122,7 @@ function shell() {
         { key: 'orders', hash: '#/orders', ic: 'receipt', label: L('الطلبات', 'Orders'), badge: stats.active, bcls: '' },
         { key: 'payments', hash: '#/payments', ic: 'card', label: L('المدفوعات', 'Payments') },
         { key: 'paycenter', hash: '#/paycenter', ic: 'card', label: L('مركز الدفع', 'Payment center') },
-        { key: 'livemap', hash: '#/livemap', ic: 'pin', label: L('الخريطة الحية', 'Live map') },
+        { key: 'livemap', hash: '#/livemap', ic: 'pin', label: L('HEETLAK LIVE', 'HEETLAK LIVE') },
       ],
     },
     {
@@ -138,7 +140,8 @@ function shell() {
       label: L('الإدارة', 'Management'),
       items: [
         { key: 'reviews', hash: '#/reviews', ic: 'image', label: L('مراجعة المحتوى', 'Content review'), badge: stats.pendingReviews, bcls: 'warn' },
-        { key: 'businesses', hash: '#/businesses', ic: 'store', label: L('الأنشطة', 'Businesses') },
+        { key: 'businesses', hash: '#/businesses', ic: 'store', label: L('إدارة الأنشطة', 'Business management') },
+        { key: 'products', hash: '#/products', ic: 'bag', label: L('المنتجات', 'Products') },
         { key: 'users', hash: '#/users', ic: 'users', label: L('المستخدمون', 'Users') },
         { key: 'settings', hash: '#/settings', ic: 'gear', label: L('الإعدادات', 'Settings') },
         { key: 'campaigns', hash: '#/campaigns', ic: 'image', label: L('الحملات', 'Campaigns') },

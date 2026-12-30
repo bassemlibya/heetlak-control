@@ -1193,7 +1193,9 @@ async function handleStatic(request, env) {
   const isAsset = /\.[a-z0-9]+$/i.test(p) && !p.endsWith('/index.html');
   let res;
   if (p === prefix + '/' || p === prefix || !isAsset) {
-    res = await env.ASSETS.fetch(new Request(new URL(prefix + '/', url).toString(), { method: 'GET' }));
+    // Fetch the HTML document explicitly; automatic index.html serving is disabled.
+    const doc = (isCustomerHost ? '/customer' : '') + '/index.html';
+    res = await env.ASSETS.fetch(new Request(new URL(doc, url).toString(), { method: 'GET' }));
   } else {
     res = await env.ASSETS.fetch(new Request(new URL(p, url).toString(), { method: 'GET' }));
   }

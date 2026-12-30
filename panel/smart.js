@@ -49,9 +49,9 @@ function corsJson(request, data, status) { return json(data, status || 200, cors
 
 async function readBody(request) {
   const len = +(request.headers.get('content-length') || 0);
-  if (len > 300 * 1024) return { error: 'too_large' };
+  if (len > 4 * 1024 * 1024) return { error: 'too_large' };
   const text = await request.text();
-  if (text.length > 300 * 1024) return { error: 'too_large' };
+  if (text.length > 4 * 1024 * 1024) return { error: 'too_large' };
   if (!text) return { body: {} };
   try {
     const b = JSON.parse(text);
@@ -157,7 +157,7 @@ export async function handleSmartApi(request, env, url, path, method) {
       const listText = str(p.list_text, 4000);
       if (listText.length < 2) return bad('list_required');
       const category = CATEGORIES.includes(p.category) ? p.category : 'other';
-      const storeName = str(p.store_name, 120);
+      let storeName = str(p.store_name, 120);
       const note = str(p.note, 500);
       const handoverMode = (p.handover_mode === 'delivery') ? 'delivery' : 'pickup';
       const budget = (typeof p.budget === 'number' && Number.isFinite(p.budget) && p.budget >= 0) ? Math.round(p.budget) : null;
@@ -209,7 +209,7 @@ export async function handleSmartApi(request, env, url, path, method) {
           const unit = str(it.unit, 40);
           const brand = str(it.brand, 80);
           const notes = str(it.notes, 300);
-          const image = str(it.image_url, 500);
+          const image = str(it.image_url, 200000);
           const rp = ['ask','similar','same_price','same_brand','remove'].includes(it.replacement_policy) ? it.replacement_policy : replacementPolicy;
           const iid = 'SSI' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
           await env.DB.prepare(`INSERT INTO smart_shopper_items (id,order_id,name,qty,unit,brand,notes,image_url,replacement_policy,sort_order,status,created_at,updated_at)

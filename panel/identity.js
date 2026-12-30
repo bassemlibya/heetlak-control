@@ -95,7 +95,7 @@ const ROLE_PERMS = {
 async function ensureIdentitySchema(env) {
   await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY, haoma_id TEXT NOT NULL UNIQUE, phone TEXT NOT NULL UNIQUE,
+      id TEXT PRIMARY KEY, haoma_id TEXT NOT NULL UNIQUE, phone TEXT UNIQUE,
       name TEXT NOT NULL, email TEXT, password_hash TEXT NOT NULL, salt TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'active', phone_verified INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL, last_login_at INTEGER)`),
@@ -253,7 +253,8 @@ async function register(env, body) {
   if (!strongPw(password)) return { error: 'weak_password' };
   if (name.length < 2) return { error: 'name_required' };
   const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim().toLowerCase() : null;
-  if (email && !isEmail(email)) return { error: 'bad_email' };
+  if (!email) return { error: 'email_required' };
+  if (!isEmail(email)) return { error: 'bad_email' };
   // check existing phone
   const ex = await env.DB.prepare('SELECT id FROM users WHERE phone = ?').bind(phone).first();
   if (ex) return { error: 'phone_taken' };
@@ -273,14 +274,36 @@ async function register(env, body) {
   return { ok: true, userId: id, haomaId: hid };
 }
 
+function phoneCandidates(raw) {
+  const set = new Set();
+  const add = (v) => { v = String(v || '').trim().replace(/[\s-]/g, ''); if (v) set.add(v); };
+  add(raw);
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  add(digits);
+  add(normalizePhone(raw));
+  // leading-zero / country-code variants for legacy stored phones
+  if (digits) {
+    if (digits.startsWith('0')) add(digits.slice(1));
+    else add('0' + digits);
+    if (digits.startsWith('218')) { add(digits.slice(3)); add('0' + digits.slice(3)); }
+    else { add('218' + digits.replace(/^0/, '')); add('0' + digits.replace(/^218/, '')); }
+  }
+  // also try the form without a leading country code but with leading 0
+  const noCc = digits.replace(/^218/, '');
+  if (noCc) { add(noCc); if (!noCc.startsWith('0')) add('0' + noCc); }
+  return [...set];
+}
+
 async function login(env, identifier, password) {
   let row = null;
   const id = String(identifier || '').trim();
   if (isEmail(id)) {
     row = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(id.toLowerCase()).first();
   } else {
-    const phone = normalizePhone(id);
-    row = await env.DB.prepare('SELECT * FROM users WHERE phone = ?').bind(phone).first();
+    for (const cand of phoneCandidates(id)) {
+      row = await env.DB.prepare('SELECT * FROM users WHERE phone = ?').bind(cand).first();
+      if (row) break;
+    }
   }
   if (!row) return { error: 'bad_credentials' };
   if (row.status !== 'active') return { error: 'account_suspended' };
@@ -290,30 +313,54 @@ async function login(env, identifier, password) {
   return { ok: true, user: row };
 }
 
-async function forgotPassword(env, phone) {
-  const p = normalizePhone(phone);
-  if (!p) return { error: 'bad_phone' };
-  const u = await env.DB.prepare('SELECT id, status FROM users WHERE phone = ?').bind(p).first();
-  // Do not reveal existence? For UX we return ok either way but only send if exists.
-  if (u && u.status === 'active') {
-    const r = await sendOtp(env, p, 'password_reset');
-    if (r && r.error) return r;
+async function forgotPassword(env, identifier) {
+  const id = String(identifier || '').trim();
+  let u = null;
+  if (isEmail(id)) {
+    u = await env.DB.prepare('SELECT id, status, phone, email FROM users WHERE email = ?').bind(id.toLowerCase()).first();
+  } else {
+    for (const cand of phoneCandidates(id)) {
+      u = await env.DB.prepare('SELECT id, status, phone, email FROM users WHERE phone = ?').bind(cand).first();
+      if (u) break;
+    }
   }
+  // Do not reveal existence: return ok either way, but only send if the account exists and is active.
+  if (!u || u.status !== 'active') return { ok: true };
+  // OTP key: phone if available, otherwise the email (for email-only accounts).
+  let key = '';
+  if (u.phone) key = normalizePhone(u.phone);
+  else if (u.email) key = String(u.email).trim().toLowerCase();
+  if (!key) return { ok: true };
+  const recipient = (u.email && isEmail(u.email)) ? String(u.email).trim().toLowerCase() : (isEmail(id) ? id.toLowerCase() : '');
+  const r = await sendOtp(env, key, 'password_reset', recipient);
+  if (r && r.error) return r;
   return { ok: true };
 }
 
-async function resetPassword(env, phone, code, newPassword) {
-  const p = normalizePhone(phone);
-  if (!p) return { error: 'bad_phone' };
+async function resetPassword(env, identifier, code, newPassword) {
+  const id = String(identifier || '').trim();
   if (!strongPw(newPassword)) return { error: 'weak_password' };
-  const row = await env.DB.prepare('SELECT id, salt FROM users WHERE phone = ?').bind(p).first();
+  let row = null;
+  if (isEmail(id)) {
+    row = await env.DB.prepare('SELECT id, salt, phone, email FROM users WHERE email = ?').bind(id.toLowerCase()).first();
+  } else {
+    for (const cand of phoneCandidates(id)) {
+      row = await env.DB.prepare('SELECT id, salt, phone, email FROM users WHERE phone = ?').bind(cand).first();
+      if (row) break;
+    }
+  }
   if (!row) return { error: 'not_found' };
+  // OTP key: phone if available, otherwise the email (for email-only accounts).
+  let key = '';
+  if (row.phone) key = normalizePhone(row.phone);
+  else if (row.email) key = String(row.email).trim().toLowerCase();
+  if (!key) return { error: 'bad_phone' };
   // If a code is provided, verify it (single-use). Otherwise require a recently-used password_reset OTP.
   if (code) {
-    const vr = await verifyOtp(env, p, code, 'password_reset');
+    const vr = await verifyOtp(env, key, code, 'password_reset');
     if (vr && vr.error) return vr;
   } else {
-    const recent = await env.DB.prepare('SELECT id FROM otp_codes WHERE phone = ? AND purpose = ? AND used = 1 AND created_at > ? ORDER BY created_at DESC LIMIT 1').bind(p, 'password_reset', now() - 10 * 60 * 1000).first();
+    const recent = await env.DB.prepare('SELECT id FROM otp_codes WHERE phone = ? AND purpose = ? AND used = 1 AND created_at > ? ORDER BY created_at DESC LIMIT 1').bind(key, 'password_reset', now() - 10 * 60 * 1000).first();
     if (!recent) return { error: 'not_verified' };
   }
   const { salt, hash } = await makePw(newPassword);
@@ -360,9 +407,34 @@ function toIntlPhone(phone) {
   return p;
 }
 
-async function sendOtp(env, phone, purpose) {
+async function sendEmailHelper(env, opts) {
+  const key = env && env.RESEND_API_KEY;
+  if (!key) return { error: 'resend_not_configured' };
+  const to = Array.isArray(opts.to) ? opts.to : [opts.to];
+  if (!to.length || !to[0]) return { error: 'bad_to' };
+  if (typeof opts.subject !== 'string' || !opts.subject.trim()) return { error: 'bad_subject' };
+  const from = (typeof opts.from === 'string' && opts.from.trim()) ? opts.from.trim() : 'heetlak@haoma.ly';
+  const body = { from, to, subject: opts.subject.trim() };
+  if (typeof opts.html === 'string' && opts.html.trim()) body.html = opts.html;
+  if (typeof opts.text === 'string' && opts.text.trim()) body.text = opts.text;
+  if (!body.html && !body.text) return { error: 'bad_body' };
+  try {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: 'send_failed', detail: data };
+    return { ok: true, id: data.id || null };
+  } catch (e) {
+    return { error: 'send_failed', detail: String(e && e.message ? e.message : e) };
+  }
+}
+
+async function sendOtp(env, phone, purpose, email) {
   purpose = (typeof purpose === 'string' && purpose.trim()) ? purpose.trim() : 'registration';
-  const p = normalizePhone(phone);
+  const p = isEmail(phone) ? String(phone).trim().toLowerCase() : normalizePhone(phone);
   if (!p) return { error: 'bad_phone' };
   // resend cooldown: 60s between sends for same phone+purpose
   try {
@@ -373,7 +445,12 @@ async function sendOtp(env, phone, purpose) {
   } catch (e) {}
   const id = uid();
   const token = env && (env.RESALA_API_TOKEN || env.RESALA_TOKEN || env.RESALA_API_KEY);
-  let code;
+  let code = null;
+  let delivered = false;
+  let channel = null;
+  let smsErr = null;
+  let emailErr = null;
+  // 1) Try SMS first.
   if (token) {
     try {
       const testMode = env && (env.RESALA_TEST === '1' || env.RESALA_TEST === 'true');
@@ -387,25 +464,54 @@ async function sendOtp(env, phone, purpose) {
         body: JSON.stringify({ phone: toIntlPhone(p) }),
       });
       const data = await r.json().catch(() => ({}));
-      if (!r.ok) return { error: 'sms_send_failed', detail: (data && (data.type || data.message)) || r.status };
-      if (!data || !data.pin) return { error: 'sms_send_failed', detail: 'no_pin' };
-      code = String(data.pin);
-    } catch (e) {
-      return { error: 'sms_send_failed', detail: String(e && e.message ? e.message : e) };
-    }
-  } else {
+      const hasErr = data && (data.error || data.type === 'InsufficientCredit' || data.type === 'error' || data.success === false);
+      if (r.ok && data && data.pin && !hasErr) { code = String(data.pin); delivered = true; channel = 'sms'; }
+      else { smsErr = (data && (data.type || data.error || data.message || data.detail)) || (!r.ok ? ('http_' + r.status) : 'sms_failed'); }
+      // Log for diagnostics (visible in worker logs).
+      try { console.log('Resala SMS result:', JSON.stringify({ ok: r.ok, status: r.status, data })); } catch (e) {}
+    } catch (e) { smsErr = String(e && e.message ? e.message : e); }
+  }
+  // 2) Fallback: send code by email if SMS did not deliver.
+  if (!delivered) {
     code = String(1000 + Math.floor(Math.random() * 9000));
+    // resolve recipient email
+    let recipient = (typeof email === 'string' && email.trim()) ? email.trim().toLowerCase() : '';
+    if (!recipient || !isEmail(recipient)) {
+      try {
+        const u = await env.DB.prepare('SELECT email FROM users WHERE phone = ?').bind(p).first();
+        if (u && u.email) recipient = String(u.email).trim().toLowerCase();
+      } catch (e) {}
+    }
+    if (recipient && isEmail(recipient)) {
+      const r = await sendEmailHelper(env, {
+        from: 'heetlak@haoma.ly',
+        to: recipient,
+        subject: 'HEETLAK verification code',
+        text: 'Your verification code is: ' + code + '\nIt expires in 10 minutes.',
+      });
+      if (r && r.ok) { delivered = true; channel = 'email'; }
+      else { emailErr = (r && (r.detail || r.error)) || 'email_failed'; }
+    }
+  }
+  if (!code) return { error: 'sms_send_failed', detail: 'no_code' };
+  // If nothing delivered and no debug mode, fail.
+  if (!delivered && !(env && env.DEBUG_OTP === '1')) {
+    if (!token && !env.RESEND_API_KEY) {
+      // no providers configured; still store code (dev)
+    } else {
+      return { error: 'otp_delivery_failed', detail: { sms: smsErr, email: emailErr } };
+    }
   }
   const codeHash = await sha256(code);
   await env.DB.prepare('INSERT INTO otp_codes (id,phone,code,code_hash,purpose,expires_at,used,attempts,created_at) VALUES (?,?,?,?,?,?,0,0,?)')
     .bind(id, p, '', codeHash, purpose, now() + 10 * 60 * 1000, now()).run();
-  if (env && env.DEBUG_OTP === '1') return { ok: true, id, code };
-  return { ok: true, id };
+  if (env && env.DEBUG_OTP === '1') return { ok: true, id, code, channel };
+  return { ok: true, id, channel };
 }
 
 async function verifyOtp(env, phone, code, purpose) {
   purpose = (typeof purpose === 'string' && purpose.trim()) ? purpose.trim() : 'registration';
-  const p = normalizePhone(phone);
+  const p = isEmail(phone) ? String(phone).trim().toLowerCase() : normalizePhone(phone);
   const c = String(code || '').trim();
   if (!p || !c) return { error: 'bad_code' };
   const codeHash = await sha256(c);
@@ -615,8 +721,23 @@ async function updateBusiness(env, id, body, actor) {
   const type = typeof body.type === 'string' ? body.type.trim() : b.type;
   const status = typeof body.status === 'string' ? body.status.trim() : b.status;
   if (!['active', 'suspended', 'pending'].includes(status)) return { error: 'bad_status' };
-  await env.DB.prepare('UPDATE businesses SET type=?,name_ar=?,name_en=?,city=?,status=? WHERE id=?').bind(type, name_ar, name_en, city, status, id).run();
-  await identityAudit(env, 'admin', actor || 'system', 'business_updated', 'business', id, JSON.stringify({ status: b.status }), JSON.stringify({ status }), '');
+  // optional owner reassignment
+  const newOwner = (typeof body.owner_user_id === 'string') ? body.owner_user_id.trim() : '';
+  let owner_user_id = b.owner_user_id;
+  if (newOwner && newOwner !== b.owner_user_id) {
+    const owner = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(newOwner).first();
+    if (!owner) return { error: 'owner_not_found' };
+    owner_user_id = newOwner;
+    await ensureRole(env, newOwner, 'BUSINESS_OWNER', actor);
+    // owner membership (if not exists)
+    const existing = await env.DB.prepare('SELECT id FROM business_members WHERE business_id = ? AND user_id = ?').bind(id, newOwner).first();
+    if (!existing) {
+      const mid = uid();
+      await env.DB.prepare('INSERT INTO business_members (id,business_id,store_id,user_id,position,permissions,start_at,end_at,status,granted_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').bind(mid, id, null, newOwner, 'owner', JSON.stringify(['*']), now(), null, 'active', actor || 'system', now()).run();
+    }
+  }
+  await env.DB.prepare('UPDATE businesses SET type=?,name_ar=?,name_en=?,city=?,status=?,owner_user_id=? WHERE id=?').bind(type, name_ar, name_en, city, status, owner_user_id, id).run();
+  await identityAudit(env, 'admin', actor || 'system', 'business_updated', 'business', id, JSON.stringify({ status: b.status, owner_user_id: b.owner_user_id }), JSON.stringify({ status, owner_user_id }), '');
   return { ok: true };
 }
 
@@ -832,6 +953,6 @@ export {
   listMembers, addMember, updateMember, removeMember,
   createInvitation, listInvitations, acceptInvitation, rejectInvitation,
   listAudit, myBusinesses,
-  forgotPassword, resetPassword, changePassword, normalizePhone,
+  forgotPassword, resetPassword, changePassword, normalizePhone, isEmail,
 };
 export default { ensureIdentitySchema };

@@ -10,6 +10,22 @@ const uid = () => 'c' + Date.now().toString(36) + Math.random().toString(36).sli
 const now = () => Date.now();
 const isStr = (v, min = 0, max = 4000) => typeof v === 'string' && v.trim().length >= min && v.length <= max;
 
+async function bridgeCommToD1(env, audience, title, body) {
+  try {
+    if (!env || !env.DB) return;
+    const roles = (audience && Array.isArray(audience.roles)) ? audience.roles : [];
+    const targetsCustomers = roles.length === 0 || roles.includes('customer') || roles.includes('all') || roles.includes('CUSTOMER');
+    if (!targetsCustomers) return;
+    const rows = await env.DB.prepare("SELECT u.id FROM users u JOIN user_roles r ON r.user_id = u.id WHERE r.role_code = 'CUSTOMER' AND r.status = 'active' AND u.status = 'active'").all();
+    const users = (rows && rows.results) || [];
+    const ts = now();
+    for (const u of users) {
+      const id = uid();
+      await env.DB.prepare('INSERT INTO notifications (id,user_id,type,title_ar,title_en,body_ar,body_en,order_id,channel,status,created_at,event_id,priority) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(id, u.id, 'general_notification', title, title, body, body, null, 'inapp', 'queued', ts, null, 0).run();
+    }
+  } catch (e) { /* ignore bridge errors */ }
+}
+
 function ensureComm(st) {
   if (!st.comm || typeof st.comm !== 'object') {
     st.comm = { version: { current: '0.6.0', latest: '0.6.0', updateUrl: '', checkedAt: 0 }, messages: [], notifications: [], rules: [], templates: [], signatures: [], broadcasts: [], queue: [], staff: [], mailboxes: [] };
@@ -344,7 +360,7 @@ const COMM_ACTIONS = {
     return {};
   },
 
-  commCreateNotification(st, p, admin, env) {
+  async commCreateNotification(st, p, admin, env) {
     ensureComm(st);
     const c = st.comm;
     const idem = typeof p.idempotencyKey === 'string' ? p.idempotencyKey.trim() : '';
@@ -378,6 +394,8 @@ const COMM_ACTIONS = {
     // queue
     c.queue.push({ id: uid(), notificationId: n.id, attempts: 0, nextAttemptAt: now(), status: 'pending', lastError: '', idempotencyKey: n.idempotencyKey });
     commAudit(st, 'comm_notification_created', { notificationId: n.id, level, channels: n.channels }, n.createdBy);
+    // bridge to customer D1 notifications so customer app receives it
+    await bridgeCommToD1(env, n.audience, title, body);
     // process queue best-effort
     try { COMM_ACTIONS.commProcessQueue(st, {}, admin, env); } catch (e) {}
     return { extra: { id: n.id } };
@@ -497,7 +515,7 @@ const COMM_ACTIONS = {
     return {};
   },
 
-  commEmitEvent(st, p, admin, env) {
+  async commEmitEvent(st, p, admin, env) {
     ensureComm(st);
     const c = st.comm;
     const event = typeof p.event === 'string' ? p.event : '';
@@ -525,9 +543,10 @@ const COMM_ACTIONS = {
       c.notifications.unshift(n);
       c.queue.push({ id: uid(), notificationId: n.id, attempts: 0, nextAttemptAt: now(), status: 'pending', lastError: '', idempotencyKey: n.idempotencyKey });
       commAudit(st, 'comm_notification_engine', { notificationId: n.id, event, ruleId: r.id }, 'engine');
+      await bridgeCommToD1(env, n.audience, n.title, n.body);
       created.push(n.id);
     }
-    try { COMM_ACTIONS.commProcessQueue(st, {}, admin, env); } catch (e) {}
+    try { await COMM_ACTIONS.commProcessQueue(st, {}, admin, env); } catch (e) {}
     return { extra: { created } };
   },
 
@@ -556,14 +575,14 @@ const COMM_ACTIONS = {
     return { extra: { id: b.id } };
   },
 
-  commSendBroadcast(st, p, admin, env) {
+  async commSendBroadcast(st, p, admin, env) {
     ensureComm(st);
     const c = st.comm;
     const b = c.broadcasts.find((x) => x.id === String(p.id || ''));
     if (!b) return { error: 'not_found' };
     if (b.status === 'sent') return { extra: { dedup: true } };
     // create notification
-    const nRes = COMM_ACTIONS.commCreateNotification(st, {
+    const nRes = await COMM_ACTIONS.commCreateNotification(st, {
       title: b.subject, body: b.body, level: 'normal', source: 'broadcast',
       audience: b.audience, channels: b.channels, retainDays: 30,
       idempotencyKey: 'broadcast:' + b.id,
@@ -576,20 +595,20 @@ const COMM_ACTIONS = {
     return { extra: { notificationId: nRes && nRes.extra ? nRes.extra.id : null } };
   },
 
-  commProcessBroadcasts(st, p, admin, env) {
+  async commProcessBroadcasts(st, p, admin, env) {
     ensureComm(st);
     const c = st.comm;
     const due = c.broadcasts.filter((b) => b.status === 'scheduled' && b.scheduledAt <= now());
     for (const b of due) {
-      try { COMM_ACTIONS.commSendBroadcast(st, { id: b.id }, admin, env); } catch (e) {}
+      try { await COMM_ACTIONS.commSendBroadcast(st, { id: b.id }, admin, env); } catch (e) {}
     }
     return { extra: { processed: due.length } };
   },
 
-  commProcessQueue(st, p, admin, env) {
+  async commProcessQueue(st, p, admin, env) {
     ensureComm(st);
     const c = st.comm;
-    try { COMM_ACTIONS.commProcessBroadcasts(st, {}, admin, env); } catch (e) {}
+    try { await COMM_ACTIONS.commProcessBroadcasts(st, {}, admin, env); } catch (e) {}
     const pending = c.queue.filter((q) => (q.status === 'pending' || q.status === 'failed') && (q.nextAttemptAt || 0) <= now());
     let processed = 0;
     for (const q of pending) {

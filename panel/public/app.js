@@ -374,7 +374,7 @@ window.addEventListener('hashchange', () => {
 
 setInterval(async () => {
   if (S.boot !== 'app' || document.hidden || S.busy || !S.data) return;
-  if (S.route.page === 'settings') return;
+  if (S.route.page === 'settings' || S.route.page === 'livemap') return;
   const ae = document.activeElement;
   if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
   const ov = document.getElementById('overlay-root');

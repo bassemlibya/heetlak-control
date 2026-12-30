@@ -82,7 +82,12 @@ const ROLES = { c: ['عميل', 'Customer'], k: ['مندوب', 'Courier'], m: ['
 const D1_ROLES = {
   CUSTOMER: ['عميل', 'Customer'], MERCHANT: ['تاجر', 'Merchant'], BUSINESS_OWNER: ['مالك النشاط', 'Business owner'],
   STORE_MANAGER: ['مدير المتجر', 'Store manager'], EMPLOYEE: ['موظف', 'Employee'], DRIVER: ['مندوب', 'Driver'],
+  RESTAURANT_OWNER: ['صاحب مطعم', 'Restaurant owner'], PHARMACY_OWNER: ['صاحب صيدلية', 'Pharmacy owner'],
+  SUPERMARKET_OWNER: ['صاحب سوبرماركت', 'Supermarket owner'], STORE_OWNER: ['صاحب متجر', 'Store owner'],
+  HOME_BUSINESS_OWNER: ['صاحب مشروع منزلي', 'Home business owner'],
   ADMIN: ['مدير النظام', 'Admin'], SYSTEM_OWNER: ['مالك النظام', 'System owner'],
+  SUPPORT_AGENT: ['موظف دعم', 'Support agent'], OPERATIONS_MANAGER: ['مدير عمليات', 'Operations manager'],
+  FINANCE_MANAGER: ['مدير مالي', 'Finance manager'], ADMINISTRATOR: ['مسؤول إدارة', 'Administrator'],
 };
 const D1_STATUS = { active: ['ok', ['نشط', 'Active']], suspended: ['warn', ['موقوف', 'Suspended']], banned: ['err', ['محظور', 'Banned']], pending: ['warn', ['قيد التفعيل', 'Pending']] };
 const PAY_METHODS = [

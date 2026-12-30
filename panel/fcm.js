@@ -87,7 +87,7 @@ export async function sendFcm(env, token, message) {
   const text = await res.text().catch(() => '');
   if (res.ok) return { ok: true };
   // FCM returns UNREGISTERED for invalid tokens.
-  if (res.status === 404 || /UNREGISTERED/i.test(text)) return { error: 'unregistered', status: res.status, detail: text.slice(0, 200) };
+  if (res.status === 404 || res.status === 410 || /UNREGISTERED/i.test(text)) return { error: 'unregistered', status: res.status, detail: text.slice(0, 200) };
   if (res.status === 429) return { error: 'rate_limited', status: res.status };
   return { error: 'fcm_failed', status: res.status, detail: text.slice(0, 200) };
 }

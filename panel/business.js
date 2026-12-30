@@ -76,6 +76,8 @@ export async function ensureBusinessSchema(env) {
       status TEXT NOT NULL DEFAULT 'pending', review_note TEXT, created_at INTEGER NOT NULL,
       reviewed_at INTEGER, reviewed_by TEXT, business_id TEXT)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_biz_req_status ON business_requests(status, created_at)'),
+  ]);
+  await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_orders (
       id TEXT PRIMARY KEY, customer_user_id TEXT, customer_name TEXT, customer_phone TEXT,
       list_text TEXT, list_image_url TEXT, city TEXT, area TEXT, address_text TEXT,
@@ -89,8 +91,6 @@ export async function ensureBusinessSchema(env) {
       cancelled_reason TEXT, refund_status TEXT, dispute_note TEXT,
       delivery_fee INTEGER NOT NULL DEFAULT 0, service_fee INTEGER NOT NULL DEFAULT 0)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_status ON smart_shopper_orders(status, created_at)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_store ON smart_shopper_orders(store_business_id, status)'),
-    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_merchant ON smart_shopper_orders(merchant_user_id, status)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS shopping_quotes (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, driver_user_id TEXT, items TEXT,
       subtotal INTEGER NOT NULL DEFAULT 0, delivery_fee INTEGER NOT NULL DEFAULT 0,
@@ -119,7 +119,7 @@ export async function ensureBusinessSchema(env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_payment_allocations (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, method TEXT NOT NULL, amount INTEGER NOT NULL DEFAULT 0,
       ref TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
-      created_at INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT ''`),
+      created_at INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '')`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_pay_order ON smart_shopper_payment_allocations(order_id)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_pickup_records (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'pickup',
@@ -129,7 +129,7 @@ export async function ensureBusinessSchema(env) {
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_pickup_order ON smart_shopper_pickup_records(order_id)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_print_logs (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, printed_by TEXT NOT NULL, printed_at INTEGER NOT NULL,
-      version INTEGER NOT NULL DEFAULT 1, format TEXT NOT NULL DEFAULT 'thermal'`),
+      version INTEGER NOT NULL DEFAULT 1, format TEXT NOT NULL DEFAULT 'thermal')`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_print_order ON smart_shopper_print_logs(order_id)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_audit (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, actor_type TEXT NOT NULL DEFAULT 'system',
@@ -159,10 +159,13 @@ export async function ensureBusinessSchema(env) {
     "ALTER TABLE smart_shopper_orders ADD COLUMN dispute_note TEXT",
     "ALTER TABLE smart_shopper_orders ADD COLUMN delivery_fee INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE smart_shopper_orders ADD COLUMN service_fee INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN prep_time_min INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE shopping_quotes ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE shopping_quotes ADD COLUMN expires_at INTEGER",
   ];
   for (const sql of smartAlters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
+  try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_store ON smart_shopper_orders(store_business_id, status)').run(); } catch (e) {}
+  try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_merchant ON smart_shopper_orders(merchant_user_id, status)').run(); } catch (e) {}
 }
 
 async function getAdmin(request, env) {

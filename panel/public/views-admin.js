@@ -102,7 +102,7 @@ function pageD1Users() {
     const roles = (x.roles || []).map((r) => `<span class="pill">${esc(L(D1_ROLES[r] ? D1_ROLES[r][0] : r, D1_ROLES[r] ? D1_ROLES[r][1] : r))}</span>`).join(' ');
     return `<tr>
       <td><b>${esc(x.name || '—')}</b><div class="muted num" style="font-size:11px" dir="ltr">${esc(x.haoma_id || '')}</div></td>
-      <td class="num" dir="ltr">${esc(x.phone || '—')}</td>
+      <td class="num" dir="ltr">${esc(x.phone || x.email || '—')}</td>
       <td>${d1StatusPill(x.status)}</td>
       <td>${roles || '—'}</td>
       <td class="num" style="font-size:12px">${fmtDT(x.last_login_at)}</td>
@@ -113,7 +113,7 @@ function pageD1Users() {
   return `<div class="section-title">${icon('users', 17)} ${L('مستخدمو الهوية (D1)', 'Identity users (D1)')} <span class="muted num">${total}</span></div>
   <div class="card">
     <div class="row wrap" style="gap:10px;margin-bottom:12px">
-      <div class="search" style="flex:1;min-width:200px">${icon('search', 16)}<input id="d1Search" type="search" placeholder="${esc(L('بحث بالاسم أو الهاتف أو المعرف', 'Search by name, phone or ID'))}" value="${esc(u.d1Search || '')}" data-d1-search></div>
+      <div class="search" style="flex:1;min-width:200px">${icon('search', 16)}<input id="d1Search" type="search" placeholder="${esc(L('بحث بالاسم أو الهاتف أو البريد أو المعرف', 'Search by name, phone, email or ID'))}" value="${esc(u.d1Search || '')}" data-d1-search></div>
       <select class="input" style="width:auto" data-d1-filter="d1Role"><option value="">${L('كل الأدوار', 'All roles')}</option>${Object.keys(D1_ROLES).map((k) => `<option value="${k}" ${u.d1Role === k ? 'selected' : ''}>${esc(L(D1_ROLES[k][0], D1_ROLES[k][1]))}</option>`).join('')}</select>
       <select class="input" style="width:auto" data-d1-filter="d1Status"><option value="">${L('كل الحالات', 'All statuses')}</option>${Object.keys(D1_STATUS).map((k) => `<option value="${k}" ${u.d1Status === k ? 'selected' : ''}>${esc(L(D1_STATUS[k][1][0], D1_STATUS[k][1][1]))}</option>`).join('')}</select>
     </div>

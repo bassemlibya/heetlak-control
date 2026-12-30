@@ -609,6 +609,7 @@ export async function handleMerchantApi(request, env, url, path, method) {
     const ts = now();
 
     if (act === 'accept') {
+      if (!['new','assigned','MERCHANT_REVIEW','AWAITING_CUSTOMER_APPROVAL'].includes(o.status)) return bad('invalid_transition', 409);
       const prep = intIn(p.prep_time_min, 1, 600);
       await env.DB.prepare("UPDATE smart_shopper_orders SET status='ACCEPTED', picking_status='none', updated_at=?, prep_time_min=? WHERE id=?").bind(ts, prep || o.prep_time_min || 0, id).run();
       // store prep_time not in order table? add to note? keep simple
@@ -618,6 +619,7 @@ export async function handleMerchantApi(request, env, url, path, method) {
       return ok({ ok: true });
     }
     if (act === 'reject') {
+      if (['COMPLETED','DELIVERED','CANCELLED'].includes(o.status)) return bad('invalid_transition', 409);
       const reason = str(p.reason, 300);
       await env.DB.prepare("UPDATE smart_shopper_orders SET status='CANCELLED', cancelled_reason=?, updated_at=? WHERE id=?").bind(reason || 'rejected_by_merchant', ts, id).run();
       await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
@@ -712,25 +714,36 @@ export async function handleMerchantApi(request, env, url, path, method) {
       return ok({ ok: true, quote_id: qid, total, version: newVersion });
     }
     if (act === 'ready') {
+      if (!['ACCEPTED','SHOPPING_IN_PROGRESS','BASKET_RETURNED','MERCHANT_REVIEWING','QUOTE_READY','AWAITING_CUSTOMER_APPROVAL','AWAITING_PAYMENT'].includes(o.status)) return bad('invalid_transition', 409);
       const mode = (p.handover_mode === 'delivery') ? 'delivery' : (o.handover_mode || 'pickup');
+      // Idempotent: if already ready, return existing code instead of creating a duplicate pickup record.
+      const existingRec = await env.DB.prepare('SELECT * FROM smart_shopper_pickup_records WHERE order_id = ?').bind(id).first();
+      if (o.status === 'READY_FOR_HANDOVER' && existingRec) {
+        return ok({ ok: true, code: existingRec.code, already: true });
+      }
       await env.DB.prepare("UPDATE smart_shopper_orders SET status='READY_FOR_HANDOVER', handover_mode=?, updated_at=? WHERE id=?").bind(mode, ts, id).run();
-      // create pickup record
       const code = Math.random().toString(36).slice(2, 8).toUpperCase();
       const qr = 'SS-' + id;
-      await env.DB.prepare('INSERT INTO smart_shopper_pickup_records (id,order_id,mode,qr_code,code,created_at) VALUES (?,?,?,?,?,?)')
-        .bind(uid('spr'), id, mode, qr, code, ts).run();
+      if (!existingRec) {
+        await env.DB.prepare('INSERT INTO smart_shopper_pickup_records (id,order_id,mode,qr_code,code,created_at) VALUES (?,?,?,?,?,?)')
+          .bind(uid('spr'), id, mode, qr, code, ts).run();
+      }
+      const rec2 = existingRec || await env.DB.prepare('SELECT * FROM smart_shopper_pickup_records WHERE order_id = ?').bind(id).first();
       await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-        .bind(uid('sa'), id, 'merchant', access.business_id, 'ready', o.status, 'READY_FOR_HANDOVER', JSON.stringify({ mode, code }), ts).run();
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'ready', o.status, 'READY_FOR_HANDOVER', JSON.stringify({ mode, code: rec2 ? rec2.code : code }), ts).run();
       if (o.customer_user_id) await notifyUser(env, o.customer_user_id, 'smart_ready', 'طلبك جاهز', 'Order ready', 'طلبك جاهز للاستلام', 'Your order is ready', id, 'smart_ready:' + id);
-      return ok({ ok: true, code });
+      return ok({ ok: true, code: rec2 ? rec2.code : code });
     }
     if (act === 'confirm-handover') {
+      if (o.status !== 'READY_FOR_HANDOVER') return bad('invalid_transition', 409);
       const mode = o.handover_mode || 'pickup';
       if (mode === 'pickup') {
         const code = str(p.code, 20);
         const rec = await env.DB.prepare('SELECT * FROM smart_shopper_pickup_records WHERE order_id = ?').bind(id).first();
-        if (!rec || (code && code !== rec.code)) return bad('bad_code', 400);
-        await env.DB.prepare("UPDATE smart_shopper_pickup_records SET verified_at=?, verified_by=?, delivered_at=?, delivered_by=? WHERE order_id=?")
+        if (!rec) return bad('not_found', 404);
+        if (rec.verified_at) return bad('already_verified', 409);
+        if (code && code !== rec.code) return bad('bad_code', 400);
+        await env.DB.prepare("UPDATE smart_shopper_pickup_records SET verified_at=?, verified_by=?, delivered_at=?, delivered_by=? WHERE order_id=? AND verified_at IS NULL")
           .bind(ts, access.business_id, ts, access.business_id, id).run();
         await env.DB.prepare("UPDATE smart_shopper_orders SET status='COMPLETED', handover_status='completed', updated_at=? WHERE id=?").bind(ts, id).run();
       } else {
@@ -738,7 +751,7 @@ export async function handleMerchantApi(request, env, url, path, method) {
         await env.DB.prepare("UPDATE smart_shopper_orders SET status='DELIVERED', handover_status='delivered', updated_at=? WHERE id=?").bind(ts, id).run();
       }
       await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-        .bind(uid('sa'), id, 'merchant', access.business_id, 'handover', o.status, 'COMPLETED', '{}', ts).run();
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'handover', o.status, mode === 'pickup' ? 'COMPLETED' : 'DELIVERED', '{}', ts).run();
       return ok({ ok: true });
     }
     if (act === 'dispute') {
