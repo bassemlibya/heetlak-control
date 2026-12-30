@@ -251,16 +251,23 @@
     var itemsRows = (d.items || []).map(function (it, idx) {
       var menuOpen = S.smart.openMenu === it.id;
       var thumbSm = it.image ? '<img src="' + esc(it.image) + '" style="width:18px;height:18px;object-fit:cover;border-radius:5px;flex:none" alt="">' : '';
+      var menuActs = [
+        [it.image ? L('إزالة الصورة','Remove image') : L('إرفاق صورة','Attach image'), it.image ? 'ssImgRemove:' : 'ssImgPick:', '']
+      ];
+      if (it.image) menuActs.push([L('تغيير الصورة','Change image'), 'ssImgPick:', '']);
+      menuActs.push([L('نقل لأعلى','Move up'), 'ssMove:', ':-1']);
+      menuActs.push([L('نقل لأسفل','Move down'), 'ssMove:', ':1']);
+      menuActs.push([L('حذف الصنف','Delete item'), 'ssDelItem:', '']);
+      var menuRow = function (label, act, suffix, danger) {
+        return '<button type="button" class="row" style="width:100%;text-align:start;background:none;border:0;border-top:1px solid var(--line);padding:13px 4px;font-size:14px;' + (danger ? 'color:#c0392b;' : 'color:var(--txt);') + '" data-a="' + act + esc(it.id) + suffix + '">' + label + '</button>';
+      };
       var menu = menuOpen ? (
-        '<div class="card" style="padding:6px;display:flex;flex-direction:column;gap:4px">' +
-        '<input class="f2" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة (اختياري)','Note (optional)') + '" style="height:36px;width:100%;font-size:12px" aria-label="notes">' +
-        '<button class="grow" style="min-height:40px" data-a="ssImgPick:' + esc(it.id) + '">' + L('إرفاق صورة','Attach image') + '</button>' +
-        (it.image ? '<button class="grow" style="min-height:40px" data-a="ssImgRemove:' + esc(it.id) + '">' + L('إزالة الصورة','Remove image') + '</button>' : '') +
-        '<button class="grow" style="min-height:40px" data-a="ssMove:' + esc(it.id) + ':-1">' + L('نقل لأعلى','Move up') + '</button>' +
-        '<button class="grow" style="min-height:40px" data-a="ssMove:' + esc(it.id) + ':1">' + L('نقل لأسفل','Move down') + '</button>' +
-        '<button class="grow danger" style="min-height:40px" data-a="ssDelItem:' + esc(it.id) + '">' + L('حذف','Delete') + '</button>' +
-        '<button class="grow" style="min-height:40px" data-a="ssMenuClose">' + L('إغلاق','Close') + '</button>' +
-        '</div>'
+        '<div style="position:fixed;inset:0;background:#15152888;z-index:80;display:flex;align-items:flex-end;justify-content:center" data-a="ssMenuClose">' +
+        '<div class="card" style="max-width:440px;width:100%;border-radius:18px 18px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px" onclick="event.stopPropagation()">' +
+          '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.name || L('خيارات الصنف','Item options')) + '</b><button class="chip" data-a="ssMenuClose">' + L('تم','Done') + '</button></div>' +
+          '<div class="in"><input id="ssNote_' + esc(it.id) + '" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة (اختياري)','Note (optional)') + '" style="height:42px;width:100%;font-size:13px" aria-label="notes"></div>' +
+          '<div style="display:flex;flex-direction:column">' + menuActs.map(function (a) { return menuRow(a[0], a[1], a[2], a[1] === 'ssDelItem:'); }).join('') + '</div>' +
+        '</div></div>'
       ) : '';
       return '<div class="ss-item" data-id="' + esc(it.id) + '" style="display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid var(--line-2)">' +
         '<div style="display:grid;grid-template-columns:22px minmax(0,1.6fr) 88px minmax(0,0.9fr) 28px;gap:4px;align-items:center">' +
