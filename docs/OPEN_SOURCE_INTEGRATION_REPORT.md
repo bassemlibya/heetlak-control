@@ -2,6 +2,7 @@
 
 التاريخ: 2026-12-30
 الفرع: `integration/opensource-upgrade-20261230-1323`
+التزام التنفيذ: `1fb05e01ef6c4419b7b476e26e378fd66e8ad540`
 الأساس (HEAD قبل التعديل): `e96f86941fddf67ddf1428821e5b48b6eace8d47`
 فرع النسخة الاحتياطية: `backup/pre-opensource-integration-20261230-1323`
 وسم النسخة الاحتياطية: `backup-pre-opensource-20261230-1323`
