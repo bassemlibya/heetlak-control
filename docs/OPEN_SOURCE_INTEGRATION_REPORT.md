@@ -151,7 +151,24 @@ git -C /tmp/heetlak-restore-repo checkout backup/pre-opensource-integration-2026
 - بناء APK أندرويد: لم يُشغَّل (يتطلب Android SDK/JDK ولم أتحقق من توفرهما في بيئة التنفيذ).
 - بناء/تحقق iOS: غير متاح على بيئة Linux.
 - اختبار المتصفح الحي / E2E عبر wrangler: لم يُشغَّل (لا توجد تبعيات wrangler مثبتة محلياً).
-- النشر إلى staging أو production: **لم يحدث**؛ يحتاج تفويضاً صريحاً ومفتاح `CLOUDFLARE_API_TOKEN`.
+
+### النشر إلى الإنتاج (بعد تفويض المستخدم)
+
+نُشر الموقع `heetlak-control` عبر Freebuff Sites بعد تحديث `sites.manifest.json` ليشمل كل الوحدات المستوردة (`business.js`, `liveops.js`, `smart.js`, `merchant.js`, `fcm.js`, `appcheck.js`):
+
+| البيئة | العملية | النتيجة |
+| --- | --- | --- |
+| معاينة | `deploy-preview-20261230-opensource-1` | نجحت (`succeeded`) — https://heetlak-control-cnz6lh-preview.freebuff.site |
+| إنتاج | `deploy-prod-20261230-opensource-1` | نجحت (`succeeded`) — https://heetlak-control-cnz6lh.freebuff.site |
+| إنتاج | `publish-prod-20261230-opensource-1` | `published: true` |
+
+فحوص ما بعد النشر على الإنتاج:
+- `GET /api/status` → 200 (`{"hasAdmin":true,"authed":false,"admin":null}`).
+- `GET /api/catalog` → 200.
+- `GET /api/merchant/me` و`/api/merchant/orders` و`/api/driver/orders` و`/api/account/orders` بدون جلسة → 401 `unauthorized` (الحماية تعمل).
+- `GET /` → 200 (لوحة التحكم)، و`/customer/merchant-ops.js` و`/customer/driver-ops.js` و`/customer/order-timeline.js` → 200 `text/javascript`.
+- لم يُجرَّ تحقق بصري/تفاعلي في المتصفح لتطبيق العميل، ولا اختبار OTP حي على قاعدة الإنتاج (تجنباً لإنشاء بيانات اختبار في الإنتاج).
+- لم يُدفع الفرع إلى `main`؛ الدفع إلى `main` يشغّل GitHub Actions لنشر Cloudflare على مسار منفصل (`wrangler.production.toml`) ولم يكن مفوضاً كتغيير في إعداد النشر.
 
 ## 8. المخاطر والقيود المتبقية
 

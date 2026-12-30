@@ -7,7 +7,13 @@
     { "name": "identity.js", "type": "esm", "path": "./panel/identity.js" },
     { "name": "account.js", "type": "esm", "path": "./panel/account.js" },
     { "name": "commerce.js", "type": "esm", "path": "./panel/commerce.js" },
-    { "name": "push.js", "type": "esm", "path": "./panel/push.js" }
+    { "name": "business.js", "type": "esm", "path": "./panel/business.js" },
+    { "name": "liveops.js", "type": "esm", "path": "./panel/liveops.js" },
+    { "name": "smart.js", "type": "esm", "path": "./panel/smart.js" },
+    { "name": "merchant.js", "type": "esm", "path": "./panel/merchant.js" },
+    { "name": "push.js", "type": "esm", "path": "./panel/push.js" },
+    { "name": "fcm.js", "type": "esm", "path": "./panel/fcm.js" },
+    { "name": "appcheck.js", "type": "esm", "path": "./panel/appcheck.js" }
   ],
   "assetsDirectory": "./panel/public",
   "spa": true
