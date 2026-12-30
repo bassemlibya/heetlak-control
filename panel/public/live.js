@@ -42,7 +42,7 @@
     try { const r = await api2('/admin/stores', 'GET'); LV.stores = r.stores || []; LV.owners = r.owners || []; } catch (e) { LV.stores = []; toast(errText(e), 'err'); }
     if (S.boot === 'app') render();
   }
-  async function loadProducts() { try { const r = await api2('/admin/products', 'GET'); LV.products = r.products || []; } catch (e) { LV.products = []; } }
+  async function loadProducts() { try { const r = await api2('/admin/products', 'GET'); LV.products = r.products || []; } catch (e) { LV.products = []; } if (S.boot === 'app') render(); }
   async function loadDrivers() { try { const r = await api2('/admin/drivers', 'GET'); LV.drivers = r.drivers || []; } catch (e) { LV.drivers = []; } }
   async function loadNotifs() { try { const r = await api2('/admin/notifications', 'GET'); LV.notifs = r.notifications || []; } catch (e) { LV.notifs = []; } }
   async function loadSettings() { try { const r = await api2('/admin/settings', 'GET'); LV.settings = r.settings || {}; } catch (e) { LV.settings = {}; } }
@@ -314,11 +314,61 @@
         <label class="field"><span>${L('خط الطول (اختياري)', 'Longitude (optional)')}</span><input class="input num" name="lng" type="number" step="0.000001" dir="ltr"></label>
       </div>
       <div class="input-group c2">
-        <label class="field"><span>${L('المالك (حساب مستخدم)', 'Owner (user account)')}</span><select class="input" name="owner_user_id">${owners.length ? owners.map((x) => `<option value="${esc(x.user_id)}">${esc(x.name)} · ${esc(x.phone || '')}</option>`).join('') : `<option value="">${L('لا حسابات مؤهلة — امنح دور تاجر أو مندوب أولاً', 'No eligible accounts — grant a MERCHANT or DRIVER role first')}</option>`}</select></label>
+        <label class="field"><span>${L('المالك (حساب مستخدم — اختياري)', 'Owner (user account — optional)')}</span><select class="input" name="owner_user_id"><option value="">${L('متجر تابع للإدارة (بدون حساب تاجر)', 'Admin-owned store (no merchant account)')}</option>${owners.map((x) => `<option value="${esc(x.user_id)}">${esc(x.name)} · ${esc(x.phone || '')}</option>`).join('')}</select></label>
         <label class="field"><span>${L('وصف مختصر (اختياري)', 'Short description (optional)')}</span><input class="input" name="description"></label>
       </div>
-      <button class="btn primary" type="submit" style="align-self:flex-start" ${owners.length ? '' : 'disabled'}>${icon('plus', 17)} ${L('إنشاء المتجر', 'Create store')}</button>
+      <button class="btn primary" type="submit" style="align-self:flex-start">${icon('plus', 17)} ${L('إنشاء المتجر', 'Create store')}</button>
     </form>`;
+  }
+
+  /* ---------- products (admin catalog management) ---------- */
+  function pageProducts() {
+    if (!LV.stores || !LV.products) {
+      if (!LV.stores) loadStores();
+      if (!LV.products) loadProducts();
+      return `<div class="card"><div class="empty"><span class="spinner"></span></div></div>`;
+    }
+    const stores = (LV.stores || []).filter((b) => b.status !== 'archived');
+    const prods = LV.products || [];
+    const sid = stores.some((b) => b.id === lvProdStore) ? lvProdStore : ((stores[0] && stores[0].id) || '');
+    lvProdStore = sid;
+    const cur = stores.find((b) => b.id === sid);
+    const prodRows = cur ? prods.filter((p) => p.business_id === sid).map((p) => `<tr data-prow="${esc(p.id)}">
+      <td><input class="input" data-lpf="name_ar" value="${esc(p.name_ar || '')}" aria-label="name" style="min-width:130px"></td>
+      <td><input class="input" data-lpf="name_en" dir="ltr" value="${esc(p.name_en || '')}" aria-label="name en" style="min-width:110px"></td>
+      <td><input class="input num" data-lpf="price" style="width:100px" type="number" min="0" step="0.5" value="${(p.price / 1000).toFixed(3)}" aria-label="price"></td>
+      <td><input class="input num" data-lpf="stock" style="width:90px" type="number" min="0" step="1" value="${p.stock != null ? p.stock : ''}" placeholder="${esc(L('غير محدود', 'Unlimited'))}" aria-label="stock"></td>
+      <td><button class="chip ${p.available ? 'on' : ''}" data-live="prodAvail" data-id="${esc(p.id)}" data-arg="${p.available ? 0 : 1}">${p.available ? L('متاح', 'Available') : L('موقوف', 'Disabled')}</button></td>
+      <td><div class="row" style="gap:4px"><button class="btn sm outline" data-live="prodSave" data-id="${esc(p.id)}">${L('حفظ', 'Save')}</button><button class="btn sm danger" data-live="prodDelete" data-id="${esc(p.id)}">${icon('trash', 14)}</button></div></td>
+    </tr>`).join('') : '';
+    const chips = stores.map((b) => `<button class="chip ${b.id === sid ? 'on' : ''}" data-live="prodPick" data-id="${esc(b.id)}">${esc(L(b.name_ar, b.name_en || b.name_ar))}</button>`).join('');
+    const addForm = cur ? `<form data-live="prodAdd" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
+        <input type="hidden" name="business_id" value="${esc(cur.id)}">
+        <input class="input" name="name_ar" placeholder="${L('اسم المنتج', 'Product name')}" style="flex:2;min-width:160px" required>
+        <input class="input" name="name_en" dir="ltr" placeholder="${L('الاسم بالإنجليزية (اختياري)', 'English name (optional)')}" style="flex:2;min-width:140px">
+        <input class="input num" name="price" type="number" min="0" step="0.5" placeholder="${L('السعر', 'Price')}" style="width:110px" required>
+        <input class="input num" name="stock" type="number" min="0" step="1" placeholder="${L('المخزون (اختياري)', 'Stock (optional)')}" style="width:130px">
+        <input class="input" name="category" placeholder="${L('التصنيف', 'Category')}" style="width:130px">
+        <input class="input" name="description" placeholder="${L('الوصف (اختياري)', 'Description (optional)')}" style="flex:2;min-width:150px">
+        <label class="switch"><input type="checkbox" name="rx"> ${L('وصفة طبية', 'Prescription')}</label>
+        <button class="btn primary" type="submit" style="width:auto">${icon('plus', 16)} ${L('إضافة منتج', 'Add product')}</button>
+      </form>` : '';
+    return `<div class="page-head"><div class="grow"><h2>${L('المنتجات', 'Products')}</h2><p>${L('أضف المنتجات وعدّل الأسماء والأسعار والمخزون لكل متجر. المنتجات تظهر مباشرة في تطبيق العملاء.', 'Add products and edit names, prices and stock for each store. Products appear in the customer app right away.')}</p></div>
+      <button class="btn sm outline" data-live="storeRefresh">${icon('refresh', 15)} ${L('تحديث', 'Refresh')}</button>
+    </div>
+    ${stores.length ? `<div class="card"><div class="card-head"><h3>${L('اختر المتجر', 'Choose store')}</h3></div><div class="chips">${chips}</div></div>
+      <div class="card"><div class="card-head"><h3>${L('منتجات', 'Products')} · ${esc(L(cur.name_ar, cur.name_en || cur.name_ar))}</h3><span class="muted">${L('عدّل الاسم والسعر والمخزون ثم اضغط حفظ. اترك المخزون فارغًا للمنتج غير المحدود.', 'Edit name, price and stock then press Save. Leave stock empty for unlimited.')}</span></div>
+        ${prodRows ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${L('المنتج', 'Product')}</th><th>${L('بالإنجليزية', 'English')}</th><th>${L('السعر (د.ل)', 'Price (LYD)')}</th><th>${L('المخزون', 'Stock')}</th><th>${L('الحالة', 'Status')}</th><th></th></tr></thead><tbody>${prodRows}</tbody></table></div>` : `<div class="empty">${L('لا منتجات لهذا المتجر.', 'No products for this store.')}</div>`}
+        ${addForm}
+      </div>` : `<div class="card"><div class="empty"><span>${L('لا متاجر بعد. أنشئ متجراً تابعاً للإدارة أولاً.', 'No stores yet. Create an admin-owned store first.')}</span></div>
+        <form data-live="storeAdd" style="display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 12px">
+          <input type="hidden" name="owner_user_id" value="">
+          <select class="input" name="type" style="width:150px"><option value="rest">${L('مطعم', 'Restaurant')}</option><option value="groc">${L('سوق', 'Grocery')}</option><option value="phar">${L('صيدلية', 'Pharmacy')}</option><option value="ret">${L('متجر', 'Store')}</option><option value="hb">${L('عمل منزلي', 'Home business')}</option></select>
+          <input class="input" name="name_ar" placeholder="${L('اسم المتجر', 'Store name')}" style="flex:2;min-width:160px" required>
+          <input class="input" name="name_en" dir="ltr" placeholder="${L('الاسم بالإنجليزية (اختياري)', 'English name (optional)')}" style="flex:2;min-width:140px">
+          <button class="btn primary" type="submit" style="width:auto">${icon('plus', 16)} ${L('إنشاء متجر تابع للإدارة', 'Create admin-owned store')}</button>
+        </form>
+      </div>`}`;
   }
 
   /* ---------- users (D1 only) ---------- */
@@ -602,6 +652,7 @@
   window.pageOrders = pageOrders;
   window.pagePayments = pagePayments;
   window.pageBusinesses = pageBusinesses;
+  window.pageProducts = pageProducts;
   window.pageUsers = pageUsers;
   window.pageSettings = pageSettings;
   window.orderStatus = function (o) {
@@ -620,6 +671,7 @@
     if (r.page === 'orders') loadOrders();
     if (r.page === 'payments') loadOrders();
     if (r.page === 'businesses') { loadStores(); loadProducts(); }
+    if (r.page === 'products') { loadStores(); loadProducts(); }
     if (r.page === 'settings') { loadSettings(); loadDevices(); }
   });
 
