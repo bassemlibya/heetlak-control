@@ -89,6 +89,7 @@ export async function ensureCommerceSchema(env) {
     'ALTER TABLE customer_orders ADD COLUMN discount INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE customer_orders ADD COLUMN commission INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE customer_orders ADD COLUMN courier_share INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE businesses ADD COLUMN archived_at INTEGER',
     'ALTER TABLE customer_orders ADD COLUMN rejection_reason TEXT',
     'ALTER TABLE customer_order_items ADD COLUMN product_id TEXT',
     'ALTER TABLE customer_order_items ADD COLUMN note TEXT',
@@ -184,6 +185,11 @@ export async function ensureCommerceSchema(env) {
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
     env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_fcm_tokens_token ON fcm_tokens(token)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_fcm_tokens_user ON fcm_tokens(user_id)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS device_tokens (
+      token TEXT PRIMARY KEY, user_id TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'android',
+      app TEXT NOT NULL DEFAULT 'customer', device TEXT, active INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON device_tokens(user_id, active)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS notification_preferences (
       user_id TEXT PRIMARY KEY, prefs TEXT NOT NULL DEFAULT '{}', updated_at INTEGER NOT NULL)`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS notification_events (
@@ -245,7 +251,7 @@ export async function notify(env, userId, type, titleAr, titleEn, bodyAr, bodyEn
   // Push (best-effort, async-ish but awaited for cleanup).
   try {
     const pushPayload = { title: titleAr || '', body: bodyAr || '', type, order_id: orderId || null, notification_id: nid, urgent: pr >= 2, url: '/?n=' + encodeURIComponent(nid) };
-    await PUSH.sendPushToUser(env, userId, pushPayload);
+    await PUSH.sendWebPushToUser(env, userId, pushPayload);
   } catch (e) { console.error('push err', e && e.message); }
   // FCM (Android, best-effort).
   try {
@@ -739,12 +745,26 @@ export async function handleCommerceApi(request, env, url, path, method) {
   const isDriverAvail = path === '/api/driver/availability';
   const isMerchantOrders = path === '/api/merchant/orders';
   const isMerchantStore = path === '/api/merchant/store';
-  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc && !isDriverOrders && !isDriverAvail && !isMerchantOrders && !isMerchantStore) return null;
+  const isDevices = path === '/api/devices/register' || path === '/api/devices/unregister';
+  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc && !isDriverOrders && !isDriverAvail && !isMerchantOrders && !isMerchantStore && !isDevices) return null;
 
   if (method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: Object.assign(cors(request), { 'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, idempotency-key', 'access-control-max-age': '86400' }) });
   }
   const write = !['GET', 'HEAD'].includes(method);
+
+  /* ---------- Device registration (FCM) ---------- */
+  if (isDevices) {
+    const session = await ID.getIdentitySession(request, env);
+    if (!session || !session.userId) return ok({ error: 'unauthorized' }, 401);
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const r = path === '/api/devices/register'
+      ? await PUSH.registerDevice(env, session.userId, parsed.body || {})
+      : await PUSH.unregisterDevice(env, session.userId, parsed.body || {});
+    if (r.error) return ok({ error: r.error }, 400);
+    return ok(r);
+  }
 
   if (isCatalog) {
     if (method !== 'GET') return corsJson(request, { error: 'method_not_allowed' }, 405);
@@ -1147,9 +1167,45 @@ export async function handleCommerceApi(request, env, url, path, method) {
     return ok({ ok: true });
   }
 
+  /* ---------- SENDOS-style operations endpoints (restored) ---------- */
+  if (method === 'GET' && path === '/api/admin/dispatch/board') return ok(await dispatchBoard(env));
+  if (method === 'GET' && path === '/api/admin/dispatch/candidates') {
+    const oid = str(url.searchParams.get('order_id') || '', 60);
+    if (!oid) return ok({ error: 'order_id_required' }, 400);
+    const r = await dispatchCandidates(env, oid);
+    if (r.error) return ok({ error: r.error }, r.error === 'not_found' ? 404 : 400);
+    return ok(r);
+  }
+  if (method === 'GET' && path === '/api/admin/exceptions') {
+    const nowMs = now();
+    const list = await opsExceptions(env, nowMs);
+    return ok({ exceptions: list, generated_at: nowMs });
+  }
+  if (method === 'GET' && path === '/api/admin/drivers/performance') return ok(await driverPerformance(env, url.searchParams.get('days')));
+  /* ---------- Firebase push (FCM) admin ---------- */
+  if (method === 'GET' && path === '/api/admin/devices') {
+    const rows = await env.DB.prepare("SELECT d.token, d.user_id, d.platform, d.app, d.device, d.active, d.created_at, d.updated_at, u.name AS user_name, u.phone AS user_phone FROM device_tokens d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.updated_at DESC LIMIT 200").all();
+    const devices = rows.results || [];
+    const configured = !!(env && env.FIREBASE_SERVICE_ACCOUNT);
+    return ok({ devices, total: devices.length, active: devices.filter((d) => d.active).length, configured });
+  }
+  if (method === 'POST' && path === '/api/admin/push/test') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const target = str(p.user_id, 80);
+    if (!target) return ok({ error: 'user_required' }, 400);
+    const r = await PUSH.sendPushToUser(env, target, { title: str(p.title, 120) || 'هيتلك', body: str(p.body, 300) || 'إشعار تجريبي', data: { type: 'test', order_id: str(p.order_id, 60) || '' } });
+    if (r.skipped === 'not_configured') return ok({ error: 'push_not_configured' }, 503);
+    await ID.identityAudit(env, 'admin', admin.email, 'push_test_sent', 'user', target, null, JSON.stringify(r), 'push');
+    return ok(r);
+  }
+  if (method === 'GET' && path === '/api/admin/settlements') return ok(await financialSettlements(env, url.searchParams.get('days')));
+  if (method === 'GET' && path === '/api/admin/merchants/ops') return ok(await merchantOps(env, url.searchParams.get('days')));
+
   // Stores (businesses) + products
   if (method === 'GET' && path === '/api/admin/stores') {
-    const rows = await env.DB.prepare('SELECT b.*, (SELECT COUNT(*) FROM products p WHERE p.business_id = b.id) AS products FROM businesses b ORDER BY b.created_at DESC LIMIT 500').all();
+    const rows = await env.DB.prepare('SELECT b.*, (SELECT COUNT(*) FROM products p WHERE p.business_id = b.id) AS products, (SELECT COUNT(*) FROM customer_orders o WHERE o.business_id = b.id) AS orders_count FROM businesses b ORDER BY b.created_at DESC LIMIT 500').all();
     const stores = rows.results || [];
     const owners = await env.DB.prepare("SELECT ur.user_id, ur.role_code, u.name, u.phone FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_code IN ('BUSINESS_OWNER','MERCHANT','DRIVER','RESTAURANT_OWNER','PHARMACY_OWNER','SUPERMARKET_OWNER','STORE_OWNER','HOME_BUSINESS_OWNER') AND ur.status = 'active'").all();
     return ok({ stores, owners: owners.results || [] });
@@ -1203,7 +1259,7 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const name_en = p.name_en !== undefined ? str(p.name_en, 80) : cur.name_en;
     const type = p.type !== undefined && ['rest', 'groc', 'phar', 'ret', 'hb'].includes(p.type) ? p.type : cur.type;
     const city = p.city !== undefined ? str(p.city, 30) : cur.city;
-    const status = p.status !== undefined && ['active', 'suspended', 'pending'].includes(p.status) ? p.status : cur.status;
+    const status = p.status !== undefined && ['active', 'suspended', 'pending', 'archived'].includes(p.status) ? p.status : cur.status;
     const eta = p.eta !== undefined ? str(p.eta, 20) : cur.eta;
     const fee = p.delivery_fee !== undefined ? intIn(p.delivery_fee, 0, 1000000) : cur.delivery_fee;
     if (fee === null) return ok({ error: 'bad_fee' }, 400);
@@ -1212,8 +1268,10 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const lat = p.lat !== undefined ? (p.lat === null || p.lat === '' ? null : (Number.isFinite(+p.lat) ? +p.lat : cur.lat)) : cur.lat;
     const lng = p.lng !== undefined ? (p.lng === null || p.lng === '' ? null : (Number.isFinite(+p.lng) ? +p.lng : cur.lng)) : cur.lng;
     if (name_ar.length < 2) return ok({ error: 'name_required' }, 400);
-    await env.DB.prepare('UPDATE businesses SET type=?, name_ar=?, name_en=?, city=?, status=?, eta=?, delivery_fee=?, is_open=?, phone=?, lat=?, lng=? WHERE id=?')
-      .bind(type, name_ar, name_en, city, status, eta, fee, is_open, phone, lat, lng, id).run();
+    const archived_at = status === 'archived' ? (cur.archived_at || now()) : null;
+    const description = p.description !== undefined ? str(p.description, 500) : (cur.description || '');
+    await env.DB.prepare('UPDATE businesses SET type=?, name_ar=?, name_en=?, city=?, status=?, eta=?, delivery_fee=?, is_open=?, phone=?, lat=?, lng=?, description=?, archived_at=? WHERE id=?')
+      .bind(type, name_ar, name_en, city, status, eta, fee, is_open, phone, lat, lng, description, archived_at, id).run();
     await ID.identityAudit(env, 'admin', admin.email, 'business_updated', 'business', id, JSON.stringify({ status: cur.status, is_open: cur.is_open }), JSON.stringify({ status, is_open }), 'commerce');
     return ok({ ok: true });
   }
@@ -1352,6 +1410,11 @@ export async function handleCommerceApi(request, env, url, path, method) {
   return ok({ error: 'not_found' }, 404);
 }
 
+const OPS_ACTIVE = ['pending', 'confirmed', 'preparing', 'out_for_delivery'];
+const OPS_STALE_MS = 5 * 60 * 1000;
+const OPS_LATE_MS = 30 * 60 * 1000;
+const OPS_UNASSIGNED_MS = 5 * 60 * 1000;
+function ageMin(ts, nowMs) { return Math.max(0, Math.round((nowMs - (ts || nowMs)) / 60000)); }
 function haversine(lat1, lng1, lat2, lng2) {
   const R = 6371000;
   const toRad = (x) => x * Math.PI / 180;
@@ -1443,6 +1506,201 @@ export async function autoAssignDriver(env, admin, orderId) {
   const cands = sug.candidates || [];
   if (!cands.length) return { error: 'no_available_driver' };
   return await adminAssignDriver(env, admin, orderId, cands[0].user_id);
+}
+
+async function opsDrivers(env, nowMs) {
+  const drows = await env.DB.prepare("SELECT u.id, u.name, u.phone, u.haoma_id FROM users u JOIN user_roles r ON r.user_id = u.id WHERE r.role_code = 'DRIVER' AND r.status = 'active' AND u.status = 'active' ORDER BY u.name").all();
+  const locs = await env.DB.prepare('SELECT * FROM driver_locations').all();
+  const locMap = {};
+  for (const l of (locs.results || [])) locMap[l.user_id] = l;
+  const active = await env.DB.prepare("SELECT id, driver_user_id, status, store_name, created_at FROM customer_orders WHERE driver_user_id IS NOT NULL AND status IN ('confirmed','preparing','out_for_delivery') ORDER BY created_at ASC").all();
+  const byDriver = {};
+  for (const o of (active.results || [])) (byDriver[o.driver_user_id] = byDriver[o.driver_user_id] || []).push({ id: o.id, status: o.status, store_name: o.store_name, age_min: ageMin(o.created_at, nowMs) });
+  const dayStart = new Date(nowMs); dayStart.setHours(0, 0, 0, 0);
+  const doneRows = await env.DB.prepare("SELECT driver_user_id, COUNT(*) AS n, COALESCE(SUM(courier_share),0) AS share FROM customer_orders WHERE status = 'delivered' AND driver_user_id IS NOT NULL AND updated_at >= ? GROUP BY driver_user_id").bind(dayStart.getTime()).all();
+  const doneMap = {};
+  for (const r of (doneRows.results || [])) doneMap[r.driver_user_id] = { n: Number(r.n) || 0, share: Number(r.share) || 0 };
+  return (drows.results || []).map((d) => {
+    const l = locMap[d.id];
+    const online = !!l && (nowMs - (l.updated_at || 0) <= OPS_STALE_MS);
+    const orders = byDriver[d.id] || [];
+    const onDelivery = orders.some((o) => o.status === 'out_for_delivery');
+    const dstat = onDelivery ? 'en_route_to_customer' : (orders.length ? 'assigned' : (online ? 'available' : 'offline'));
+    const done = doneMap[d.id] || { n: 0, share: 0 };
+    return {
+      id: d.id, name: d.name, phone: d.phone || '', haoma_id: d.haoma_id,
+      online, status: dstat, availability: online ? (orders.length ? 'busy' : 'available') : 'offline',
+      lat: l ? l.lat : null, lng: l ? l.lng : null, last_update: l ? l.updated_at : null,
+      speed: l ? l.speed : null, heading: l ? l.heading : null, accuracy: l ? l.accuracy : null,
+      workload: orders.length, active_orders: orders, delivered_today: done.n, share_today: done.share,
+    };
+  });
+}
+
+async function opsExceptions(env, nowMs, driversIn) {
+  const out = [];
+  const orders = await env.DB.prepare("SELECT id, store_name, store_id, status, payment_method, payment_status, driver_user_id, driver_name, created_at, updated_at, total FROM customer_orders WHERE status NOT IN ('cancelled') ORDER BY created_at DESC LIMIT 1000").all();
+  const drivers = driversIn || await opsDrivers(env, nowMs);
+  const dmap = Object.fromEntries(drivers.map((d) => [d.id, d]));
+  for (const o of (orders.results || [])) {
+    const age = ageMin(o.created_at, nowMs);
+    if (OPS_ACTIVE.includes(o.status)) {
+      if (nowMs - o.created_at > OPS_LATE_MS) out.push({ kind: 'late_order', severity: age > 60 ? 'critical' : 'warn', order_id: o.id, store_name: o.store_name, status: o.status, age_min: age, ts: o.created_at });
+      if ((o.status === 'confirmed' || o.status === 'preparing' || o.status === 'pending') && !o.driver_user_id && nowMs - o.created_at > OPS_UNASSIGNED_MS) out.push({ kind: 'unassigned_order', severity: 'warn', order_id: o.id, store_name: o.store_name, status: o.status, age_min: age, ts: o.created_at });
+      if (o.driver_user_id) {
+        const d = dmap[o.driver_user_id];
+        if (o.status === 'out_for_delivery' && (!d || !d.online)) out.push({ kind: 'stale_driver', severity: 'warn', order_id: o.id, driver_id: o.driver_user_id, driver_name: o.driver_name || (d && d.name) || '', store_name: o.store_name, age_min: age, ts: o.created_at });
+      }
+    }
+    if ((o.payment_status === 'pending_review' || o.payment_status === 'pending') && o.payment_method === 'bank' && nowMs - o.created_at > 60 * 60 * 1000) out.push({ kind: 'payment_review', severity: 'warn', order_id: o.id, store_name: o.store_name, total: o.total, age_min: age, ts: o.created_at });
+    if (o.payment_status === 'refund_pending') out.push({ kind: 'refund_pending', severity: 'info', order_id: o.id, store_name: o.store_name, total: o.total, age_min: age, ts: o.updated_at || o.created_at });
+  }
+  const rank = { critical: 0, warn: 1, info: 2 };
+  out.sort((a, b) => (rank[a.severity] - rank[b.severity]) || (b.age_min - a.age_min));
+  return out.slice(0, 100);
+}
+
+export async function dispatchBoard(env) {
+  const nowMs = now();
+  const drivers = await opsDrivers(env, nowMs);
+  const orows = await env.DB.prepare("SELECT o.*, u.phone AS customer_phone, b.lat AS store_lat, b.lng AS store_lng, b.type AS biz_type FROM customer_orders o LEFT JOIN users u ON u.id = o.user_id LEFT JOIN businesses b ON b.id = o.store_id WHERE o.status IN ('pending','confirmed','preparing','out_for_delivery') ORDER BY o.created_at ASC LIMIT 200").all();
+  const orders = (orows.results || []).map((o) => {
+    const d = o.driver_user_id ? drivers.find((x) => x.id === o.driver_user_id) : null;
+    const age = ageMin(o.created_at, nowMs);
+    return {
+      id: o.id, status: o.status, created_at: o.created_at, updated_at: o.updated_at, age_min: age, late: nowMs - o.created_at > OPS_LATE_MS,
+      store_id: o.store_id, store_name: o.store_name || '', store_type: o.store_type || o.biz_type || '', store_lat: o.store_lat, store_lng: o.store_lng,
+      customer_phone: o.customer_phone || '', address: o.address_text || '', city: o.city || '', total: o.total, payment_method: o.payment_method, payment_status: o.payment_status,
+      driver_id: o.driver_user_id || null, driver_name: o.driver_name || (d && d.name) || '', driver_phone: o.driver_phone || (d && d.phone) || '',
+      driver_online: d ? d.online : null, driver_lat: d ? d.lat : null, driver_lng: d ? d.lng : null,
+      customer_lat: o.delivery_lat, customer_lng: o.delivery_lng,
+    };
+  });
+  const exceptions = await opsExceptions(env, nowMs, drivers);
+  const dayStart = new Date(nowMs); dayStart.setHours(0, 0, 0, 0);
+  const today = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS gmv FROM customer_orders WHERE created_at >= ?").bind(dayStart.getTime()).first();
+  const delivToday = await env.DB.prepare("SELECT COUNT(*) AS n FROM customer_orders WHERE status = 'delivered' AND updated_at >= ?").bind(dayStart.getTime()).first();
+  const deliv7 = await env.DB.prepare("SELECT AVG(updated_at - created_at) AS avg_ms, COUNT(*) AS n FROM customer_orders WHERE status = 'delivered' AND updated_at >= ?").bind(nowMs - 7 * 24 * 3600 * 1000).first();
+  return {
+    serverTime: nowMs,
+    overview: {
+      active_orders: orders.length,
+      unassigned: orders.filter((o) => !o.driver_id).length,
+      late_orders: orders.filter((o) => o.late).length,
+      drivers_total: drivers.length,
+      drivers_online: drivers.filter((d) => d.online).length,
+      drivers_available: drivers.filter((d) => d.online && d.workload === 0).length,
+      drivers_busy: drivers.filter((d) => d.online && d.workload > 0).length,
+      orders_today: Number(today && today.n) || 0,
+      gmv_today: Number(today && today.gmv) || 0,
+      delivered_today: Number(delivToday && delivToday.n) || 0,
+      avg_delivery_min_7d: deliv7 && deliv7.avg_ms ? Math.round(Number(deliv7.avg_ms) / 60000) : null,
+      exceptions: exceptions.length,
+    },
+    drivers,
+    orders,
+    exceptions,
+  };
+}
+
+export async function dispatchCandidates(env, orderId) {
+  const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(orderId).first();
+  if (!o) return { error: 'not_found' };
+  if (!OPS_ACTIVE.includes(o.status) || o.status === 'pending') return { error: 'assign_not_allowed' };
+  const nowMs = now();
+  const drivers = await opsDrivers(env, nowMs);
+  const b = await env.DB.prepare('SELECT lat, lng FROM businesses WHERE id = ?').bind(o.store_id).first();
+  const refLat = (b && b.lat != null) ? Number(b.lat) : (o.delivery_lat != null ? Number(o.delivery_lat) : null);
+  const refLng = (b && b.lng != null) ? Number(b.lng) : (o.delivery_lng != null ? Number(o.delivery_lng) : null);
+  const cands = drivers.map((d) => {
+    const dist = (d.lat != null && refLat != null) ? Math.round(haversine(Number(d.lat), Number(d.lng), refLat, refLng)) : null;
+    // Ownfleet-style: proximity tier first, then workload fairness.
+    const tier = dist == null ? 3 : (dist <= 1000 ? 0 : (dist <= 3000 ? 1 : 2));
+    const score = (tier * 1e7) + (d.workload * 1e4) + (dist == null ? 5e4 : dist) + (d.online ? 0 : 1e6) + (d.id === o.driver_user_id ? -1 : 0);
+    return { id: d.id, name: d.name, phone: d.phone, online: d.online, availability: d.availability, workload: d.workload, distance_m: dist, tier, score, current: d.id === o.driver_user_id, active_orders: d.active_orders.map((x) => x.id) };
+  });
+  cands.sort((a, b2) => a.score - b2.score);
+  return { order_id: orderId, store_id: o.store_id, has_ref: refLat != null, candidates: cands.slice(0, 8) };
+}
+
+export async function autoAssignBest(env, admin, orderId) {
+  const cands = await dispatchCandidates(env, orderId);
+  if (cands.error) return cands;
+  const list = cands.candidates || [];
+  if (!list.length) return { error: 'no_drivers' };
+  // Prefer an online, free courier in the nearest tier; fall back to the best scored candidate.
+  const best = list.find((c) => c.online && c.workload === 0) || list.find((c) => c.online) || list[0];
+  const r = await adminAssignDriver(env, admin, orderId, best.id);
+  if (r.error) return r;
+  await ID.identityAudit(env, 'admin', admin.email, 'order_auto_assigned', 'order', orderId, null, JSON.stringify({ driver_id: best.id, distance_m: best.distance_m, workload: best.workload }), 'dispatch');
+  return { ok: true, driver: r.driver, reason: { distance_m: best.distance_m, workload: best.workload, online: best.online, tier: best.tier, alternatives: list.slice(1, 4).map((c) => ({ id: c.id, name: c.name, distance_m: c.distance_m, workload: c.workload })) } };
+}
+
+export async function financialSettlements(env, daysIn) {
+  const days = [1, 7, 14, 30, 90].includes(+daysIn) ? +daysIn : 7;
+  const nowMs = now();
+  const cutoff = nowMs - days * 24 * 3600 * 1000;
+  const rows = await env.DB.prepare("SELECT id, store_id, store_name, user_id, status, payment_method, payment_status, subtotal, delivery_fee, service_fee, discount, total, commission, courier_share, driver_user_id, driver_name, created_at, updated_at FROM customer_orders WHERE created_at >= ? LIMIT 5000").bind(cutoff).all();
+  const merchants = {}, couriers = {};
+  const totals = { gmv: 0, orders: 0, delivered: 0, cancelled: 0, commission: 0, service_fees: 0, delivery_fees: 0, courier_payout: 0, merchant_payout: 0, platform_net: 0, refunded: 0, pending_review: 0, pending_review_count: 0, cod_collected: 0, prepaid_collected: 0 };
+  for (const o of (rows.results || [])) {
+    if (o.status === 'cancelled') { totals.cancelled++; continue; }
+    totals.orders++;
+    if (o.payment_status === 'pending_review' || o.payment_status === 'pending') { totals.pending_review += Number(o.total) || 0; totals.pending_review_count++; }
+    if (o.payment_status === 'refunded' || o.payment_status === 'refund_pending') totals.refunded += Number(o.total) || 0;
+    if (o.status !== 'delivered') continue;
+    totals.delivered++;
+    const sub = Number(o.subtotal) || 0, fee = Number(o.delivery_fee) || 0, svc = Number(o.service_fee) || 0, disc = Number(o.discount) || 0;
+    const comm = Number(o.commission) || 0, share = Number(o.courier_share) || 0;
+    totals.gmv += Number(o.total) || 0; totals.commission += comm; totals.service_fees += svc; totals.delivery_fees += fee; totals.courier_payout += share;
+    totals.merchant_payout += Math.max(0, sub - comm);
+    totals.platform_net += comm + svc + Math.max(0, fee - share) - disc;
+    if (o.payment_method === 'cash') totals.cod_collected += Number(o.total) || 0; else totals.prepaid_collected += Number(o.total) || 0;
+    const m = merchants[o.store_id] = merchants[o.store_id] || { store_id: o.store_id, store_name: o.store_name || '', orders: 0, gross: 0, commission: 0, net_payout: 0, delivery_fees: 0 };
+    m.orders++; m.gross += sub; m.commission += comm; m.net_payout += Math.max(0, sub - comm);
+    if (o.driver_user_id) {
+      const c = couriers[o.driver_user_id] = couriers[o.driver_user_id] || { driver_id: o.driver_user_id, driver_name: o.driver_name || '', deliveries: 0, delivery_fees: 0, payout: 0, cod_collected: 0, net_payout: 0 };
+      c.deliveries++; c.delivery_fees += fee; c.payout += share;
+      if (o.payment_method === 'cash') c.cod_collected += Number(o.total) || 0;
+    }
+  }
+  for (const c of Object.values(couriers)) c.net_payout = c.payout - c.cod_collected;
+  return {
+    days, generated_at: nowMs, currency: 'LYD', basis: 'milli-LYD (1000 = 1 LYD)',
+    totals, merchants: Object.values(merchants).sort((a, b) => b.gross - a.gross), couriers: Object.values(couriers).sort((a, b) => b.payout - a.payout),
+  };
+}
+
+export async function merchantOps(env, daysIn) {
+  const days = [1, 7, 14, 30, 90].includes(+daysIn) ? +daysIn : 7;
+  const nowMs = now();
+  const cutoff = nowMs - days * 24 * 3600 * 1000;
+  const srows = await env.DB.prepare("SELECT id, type, name_ar, name_en, city, status, is_open, delivery_fee, lat, lng, phone, eta FROM businesses ORDER BY created_at DESC LIMIT 500").all();
+  const orows = await env.DB.prepare("SELECT id, store_id, store_name, status, payment_status, subtotal, total, commission, rejection_reason, cancel_reason, created_at, updated_at FROM customer_orders WHERE created_at >= ? LIMIT 5000").bind(cutoff).all();
+  const evs = await env.DB.prepare("SELECT e.order_id, e.status, e.ts FROM customer_order_events e WHERE e.ts >= ? ORDER BY e.ts ASC").bind(cutoff).all();
+  const firstEv = {};
+  for (const e of (evs.results || [])) { const k = e.order_id + ':' + e.status; if (!(k in firstEv)) firstEv[k] = e.ts; }
+  const map = {};
+  for (const b of (srows.results || [])) map[b.id] = { id: b.id, type: b.type, name_ar: b.name_ar, name_en: b.name_en || b.name_ar, city: b.city || '', status: b.status, is_open: b.is_open ? 1 : 0, delivery_fee: b.delivery_fee || 0, has_coords: b.lat != null && b.lng != null, phone: b.phone || '', eta: b.eta || '', active: 0, orders: 0, delivered: 0, cancelled: 0, rejected: 0, revenue: 0, commission: 0, prep_min_total: 0, prep_n: 0, accept_min_total: 0, accept_n: 0 };
+  for (const o of (orows.results || [])) {
+    const m = map[o.store_id]; if (!m) continue;
+    m.orders++;
+    if (OPS_ACTIVE.includes(o.status)) m.active++;
+    if (o.status === 'cancelled') { m.cancelled++; if (o.rejection_reason) m.rejected++; }
+    if (o.status === 'delivered') { m.delivered++; m.revenue += Number(o.total) || 0; m.commission += Number(o.commission) || 0; }
+    const conf = firstEv[o.id + ':confirmed'];
+    if (conf && conf > o.created_at) { m.accept_min_total += (conf - o.created_at) / 60000; m.accept_n++; }
+    const prep = firstEv[o.id + ':preparing'];
+    if (prep && conf && prep >= conf) { m.prep_min_total += (prep - conf) / 60000; m.prep_n++; }
+  }
+  const out = Object.values(map).map((m) => ({
+    ...m,
+    avg_accept_min: m.accept_n ? Math.round(m.accept_min_total / m.accept_n * 10) / 10 : null,
+    avg_prep_min: m.prep_n ? Math.round(m.prep_min_total / m.prep_n * 10) / 10 : null,
+    cancel_pct: m.orders ? Math.round((m.cancelled / m.orders) * 100) : 0,
+  }));
+  out.sort((a, b) => (b.active - a.active) || (b.revenue - a.revenue));
+  return { days, generated_at: nowMs, stores: out, totals: { stores: out.length, active_stores: out.filter((x) => x.status === 'active').length, open_now: out.filter((x) => x.status === 'active' && x.is_open).length, missing_coords: out.filter((x) => !x.has_coords).length, active_orders: out.reduce((t, x) => t + x.active, 0), revenue: out.reduce((t, x) => t + x.revenue, 0) } };
 }
 
 export default { ensureCommerceSchema };

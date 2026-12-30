@@ -7,6 +7,7 @@ import * as LO from './liveops.js';
 import * as SM from './smart.js';
 import * as ME from './merchant.js';
 import * as APPCHECK from './appcheck.js';
+import * as QA from './qa.js';
 
 /* HEETLAK CONTROL — standalone admin web app (Cloudflare Worker + D1).
  * Serves the panel SPA (env.ASSETS) and a JSON API under /api/.
@@ -100,14 +101,21 @@ async function getAdmin(request, env) {
   if (!token) return null;
   const th = await sha256(token);
   const row = await env.DB.prepare(
-    'SELECT s.expires_at, a.id, a.name, a.email, a.role, a.dept FROM sessions s JOIN admins a ON a.id = s.admin_id WHERE s.token_hash = ?'
+    'SELECT s.expires_at, a.id, a.name, a.email, a.phone, a.role, a.dept FROM sessions s JOIN admins a ON a.id = s.admin_id WHERE s.token_hash = ?'
   ).bind(th).first();
   if (!row) return null;
   if (row.expires_at < Date.now()) {
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(th).run();
     return null;
   }
-  return { id: row.id, name: row.name, email: row.email, role: row.role || 'owner', dept: row.dept || '' };
+  return { id: row.id, name: row.name, email: row.email, phone: row.phone || '', role: row.role || 'owner', dept: row.dept || '' };
+}
+// Normalize a Libyan number so 09XXXXXXXX, +2189XXXXXXXX and 2189XXXXXXXX match.
+function normAdminPhone(v) {
+  let d = String(v == null ? '' : v).replace(/[\s-]/g, '');
+  if (d.startsWith('+218')) d = '0' + d.slice(4);
+  else if (d.startsWith('218') && d.length > 9) d = '0' + d.slice(3);
+  return d;
 }
 function originOk(request) {
   // Browsers attest the request context: same-origin writes are safe to accept.
@@ -193,15 +201,17 @@ async function ensureSchema(env) {
     }
   } catch (e) {}
   // Backfill comm-related columns on admins (idempotent).
-  for (const sql of ['ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT \'owner\'', 'ALTER TABLE admins ADD COLUMN dept TEXT NOT NULL DEFAULT \'\'']) {
+  for (const sql of ['ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT \'owner\'', 'ALTER TABLE admins ADD COLUMN dept TEXT NOT NULL DEFAULT \'\'', 'ALTER TABLE admins ADD COLUMN phone TEXT']) {
     try { await env.DB.prepare(sql).run(); } catch (e) { /* column may already exist */ }
   }
+  try { await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_phone ON admins(phone) WHERE phone IS NOT NULL').run(); } catch (e) {}
   try { await ID.ensureIdentitySchema(env); } catch (e) { console.error('identity schema err', e && e.message); }
   try { await AC.ensureAccountSchema(env); } catch (e) { console.error('account schema err', e && e.message); }
   try { await CO.ensureCommerceSchema(env); } catch (e) { console.error('commerce schema err', e && e.message); }
   try { await LO.ensureLiveSchema(env); } catch (e) { console.error('live schema err', e && e.message); }
   try { await BU.ensureBusinessSchema(env); } catch (e) { console.error('business schema err', e && e.message); }
   try { await SM.ensureSmartSchema(env); } catch (e) { console.error('smart schema err', e && e.message); }
+  try { await QA.ensureQaSchema(env); } catch (e) { console.error('qa schema err', e && e.message); }
   schemaReady = true;
 }
 async function countAdmins(env) {
@@ -637,7 +647,7 @@ async function handleApi(request, env) {
     if (!admin) return json({ error: 'unauthorized' }, 401);
     if (admin.role !== 'owner') return json({ error: 'forbidden' }, 403);
     if (method === 'GET') {
-      const rows = await env.DB.prepare('SELECT id, name, email, role, dept, created_at FROM admins ORDER BY created_at').all();
+      const rows = await env.DB.prepare('SELECT id, name, email, phone, role, dept, created_at FROM admins ORDER BY created_at').all();
       return json({ staff: rows.results || [] });
     }
     if (method === 'POST') {
@@ -647,11 +657,13 @@ async function handleApi(request, env) {
       const p = parsed.body || {};
       const name = typeof p.name === 'string' ? p.name.trim() : '';
       const email = typeof p.email === 'string' ? p.email.trim().toLowerCase() : '';
+      const phone = normAdminPhone(p.phone);
       const password = typeof p.password === 'string' ? p.password : '';
       const role = typeof p.role === 'string' ? p.role : 'agent';
       const dept = typeof p.dept === 'string' ? p.dept : '';
       if (name.length < 2) return json({ error: 'name_required' }, 400);
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return json({ error: 'bad_email' }, 400);
+      if (phone && !/^[0-9+]{6,20}$/.test(phone)) return json({ error: 'bad_phone' }, 400);
       if (password.length < 8) return json({ error: 'weak_password' }, 400);
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
@@ -659,8 +671,8 @@ async function handleApi(request, env) {
       const hash = b64(bits);
       const id = 's' + Date.now().toString(36);
       try {
-        await env.DB.prepare('INSERT INTO admins (id, name, email, pass_hash, salt, fails, locked_until, created_at, role, dept) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)')
-          .bind(id, name, email, hash, salt, Date.now(), role, dept).run();
+        await env.DB.prepare('INSERT INTO admins (id, name, email, phone, pass_hash, salt, fails, locked_until, created_at, role, dept) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)')
+          .bind(id, name, email, phone || null, hash, salt, Date.now(), role, dept).run();
       } catch (e) { return json({ error: 'email_taken' }, 409); }
       return json({ ok: true, id });
     }
@@ -1063,7 +1075,7 @@ async function handleApi(request, env) {
   if (method === 'GET' && path === '/api/status') {
     const hasAdmin = (await countAdmins(env)) > 0;
     const admin = hasAdmin ? await getAdmin(request, env) : null;
-    return json({ hasAdmin, authed: !!admin, admin });
+    return json({ hasAdmin, authed: !!admin, admin, version: env.GIT_SHA || '' });
   }
 
   if (method === 'POST') {
@@ -1076,15 +1088,17 @@ async function handleApi(request, env) {
       if ((await countAdmins(env)) > 0) return json({ error: 'setup_done' }, 409);
       const name = typeof p.name === 'string' ? p.name.trim() : '';
       const email = typeof p.email === 'string' ? p.email.trim().toLowerCase() : '';
+      const phone = normAdminPhone(p.phone);
       const password = typeof p.password === 'string' ? p.password : '';
       if (name.length < 2 || name.length > 60) return json({ error: 'name_required' }, 400);
       if (!EMAIL_RE.test(email) || email.length > 120) return json({ error: 'bad_email' }, 400);
+      if (!phone || !/^[0-9+]{6,20}$/.test(phone)) return json({ error: 'bad_phone' }, 400);
       if (password.length < 8 || password.length > 200) return json({ error: 'weak_password' }, 400);
       const { salt, hash } = await makePw(password);
       const id = 'a' + Date.now().toString(36);
       try {
-        await env.DB.prepare('INSERT INTO admins (id, name, email, pass_hash, salt, fails, locked_until, created_at, role, dept) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?)')
-          .bind(id, name, email, hash, salt, Date.now(), 'owner', '').run();
+        await env.DB.prepare('INSERT INTO admins (id, name, email, phone, pass_hash, salt, fails, locked_until, created_at, role, dept) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)')
+          .bind(id, name, email, phone, hash, salt, Date.now(), 'owner', '').run();
       } catch { return json({ error: 'setup_done' }, 409); }
       const st = emptyWorkspace();
       await env.DB.prepare('INSERT INTO workspace (id, data, version, updated_at) VALUES (1, ?, 1, ?)')
@@ -1093,13 +1107,18 @@ async function handleApi(request, env) {
       const th = await sha256(token);
       await env.DB.prepare('INSERT INTO sessions (token_hash, admin_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
         .bind(th, id, Date.now(), Date.now() + SESSION_TTL).run();
-      return json({ ok: true, admin: { id, name, email } }, 200, { 'set-cookie': makeSessionCookie(request, token, SESSION_TTL / 1000) });
+      return json({ ok: true, admin: { id, name, email, phone } }, 200, { 'set-cookie': makeSessionCookie(request, token, SESSION_TTL / 1000) });
     }
 
     if (path === '/api/login') {
-      const email = typeof p.email === 'string' ? p.email.trim().toLowerCase() : '';
+      const identRaw = typeof p.ident === 'string' && p.ident.trim() ? p.ident.trim()
+        : (typeof p.email === 'string' && p.email.trim() ? p.email.trim()
+          : (typeof p.phone === 'string' ? p.phone.trim() : ''));
       const password = typeof p.password === 'string' ? p.password : '';
-      const row = await env.DB.prepare('SELECT * FROM admins WHERE email = ?').bind(email).first();
+      const byEmail = identRaw.includes('@');
+      const row = byEmail
+        ? await env.DB.prepare('SELECT * FROM admins WHERE email = ?').bind(identRaw.toLowerCase()).first()
+        : await env.DB.prepare('SELECT * FROM admins WHERE phone = ?').bind(normAdminPhone(identRaw)).first();
       if (!row) return json({ error: 'bad_credentials' }, 401);
       const nowMs = Date.now();
       if (row.locked_until && row.locked_until > nowMs) {
@@ -1120,11 +1139,25 @@ async function handleApi(request, env) {
       const th = await sha256(token);
       await env.DB.prepare('INSERT INTO sessions (token_hash, admin_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
         .bind(th, row.id, nowMs, nowMs + SESSION_TTL).run();
-      return json({ ok: true, admin: { id: row.id, name: row.name, email: row.email, role: row.role || 'owner', dept: row.dept || '' } }, 200, { 'set-cookie': makeSessionCookie(request, token, SESSION_TTL / 1000) });
+      return json({ ok: true, admin: { id: row.id, name: row.name, email: row.email, phone: row.phone || '', role: row.role || 'owner', dept: row.dept || '' } }, 200, { 'set-cookie': makeSessionCookie(request, token, SESSION_TTL / 1000) });
     }
 
     const admin = await getAdmin(request, env);
     if (!admin) return json({ error: 'unauthorized' }, 401);
+
+    if (path === '/api/change-phone') {
+      const phone = normAdminPhone(p.phone);
+      const currentPassword = typeof p.currentPassword === 'string' ? p.currentPassword : '';
+      if (!phone || !/^[0-9+]{6,20}$/.test(phone)) return json({ error: 'bad_phone' }, 400);
+      const row = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(admin.id).first();
+      if (!row) return json({ error: 'not_found' }, 404);
+      const hash = await hashPw(currentPassword, row.salt);
+      if (!safeEq(hash, row.pass_hash)) return json({ error: 'bad_credentials' }, 401);
+      const dup = await env.DB.prepare('SELECT id FROM admins WHERE phone = ? AND id <> ?').bind(phone, admin.id).first();
+      if (dup) return json({ error: 'phone_taken' }, 409);
+      await env.DB.prepare('UPDATE admins SET phone = ? WHERE id = ?').bind(phone, admin.id).run();
+      return json({ ok: true, phone });
+    }
 
     if (path === '/api/change-password') {
       const currentPassword = typeof p.currentPassword === 'string' ? p.currentPassword : '';
@@ -1157,6 +1190,32 @@ async function handleApi(request, env) {
       return json({ ok: true, ...(res.extra || {}), ...panelPayload(ws.state, admin) });
     }
 
+    /* ---------- QA provisioning (test environment only; see panel/qa.js) ---------- */
+    if (path.startsWith('/api/admin/qa/')) {
+      if (method === 'POST' && !originOk(request)) return json({ error: 'forbidden' }, 403);
+      if (env.QA_MODE !== '1') return json({ error: 'qa_disabled', detail: 'QA_MODE is not set to 1 on this Worker' }, 403);
+      const key = env.QA_PROVISION_KEY ? String(env.QA_PROVISION_KEY) : '';
+      if (key.length < 16) return json({ error: 'qa_key_missing', detail: 'QA_PROVISION_KEY (16+ chars) is not set' }, 403);
+      if (!safeEq(request.headers.get('x-qa-key') || '', key)) return json({ error: 'forbidden' }, 403);
+      const host = new URL(request.url).hostname.toLowerCase();
+      const looksProd = env.ENVIRONMENT === 'production' || host === 'haoma.ly' || host.endsWith('.haoma.ly');
+      if (looksProd && env.QA_ALLOW_PRODUCTION !== '1') return json({ error: 'qa_production_blocked', detail: 'This looks like production. Set QA_ALLOW_PRODUCTION=1 only after explicit approval.' }, 403);
+      if (path === '/api/admin/qa/accounts' && method === 'GET') return json(await QA.listQaAccounts(env));
+      if (method === 'POST' && path === '/api/admin/qa/provision') {
+        const parsed = await readBody(request);
+        if (parsed.error) return json({ error: parsed.error }, 400);
+        const r = await QA.provisionAccounts(env, admin, parsed.body || {});
+        if (r && r.error) return json({ error: r.error }, 400);
+        return json(r);
+      }
+      if (method === 'POST' && path === '/api/admin/qa/selftest') {
+        const parsed = await readBody(request);
+        if (parsed.error) return json({ error: parsed.error }, 400);
+        return json(await QA.qaSelfTest(env, admin, parsed.body || {}));
+      }
+      return json({ error: 'not_found' }, 404);
+    }
+
     if (path === '/api/email') {
       const to = (typeof p.to === 'string') ? p.to.trim() : (Array.isArray(p.to) ? p.to : '');
       const subject = typeof p.subject === 'string' ? p.subject : '';
@@ -1187,21 +1246,33 @@ async function handleStatic(request, env) {
   const url = new URL(request.url);
   const host = (url.hostname || '').toLowerCase();
   const isCustomerHost = host.startsWith('heetlak.');
-  const prefix = isCustomerHost ? '/customer' : '';
   let p = url.pathname;
-  if (isCustomerHost && !p.startsWith('/customer')) p = '/customer' + (p === '/' ? '/' : p);
+  let customer = isCustomerHost;
+  if (customer) {
+    if (!p.startsWith('/customer')) p = '/customer' + (p === '/' ? '/' : p);
+  } else if (p === '/customer' || p.startsWith('/customer/')) {
+    // /customer/ on admin.haoma.ly must serve the customer app, not the admin document.
+    customer = true;
+  }
+  const prefix = customer ? '/customer' : '';
   const isAsset = /\.[a-z0-9]+$/i.test(p) && !p.endsWith('/index.html');
   let res;
   if (p === prefix + '/' || p === prefix || !isAsset) {
     // Fetch the HTML document explicitly; automatic index.html serving is disabled.
-    const doc = (isCustomerHost ? '/customer' : '') + '/index.html';
+    const doc = (customer ? '/customer' : '') + '/index.html';
     res = await env.ASSETS.fetch(new Request(new URL(doc, url).toString(), { method: 'GET' }));
   } else {
     res = await env.ASSETS.fetch(new Request(new URL(p, url).toString(), { method: 'GET' }));
   }
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(PAGE_SEC)) out.headers.set(k, v);
-  if (!isAsset) out.headers.set('cache-control', 'no-cache');
+  // Pages must never be cached at the edge: the same Worker serves both
+  // admin.haoma.ly and heetlak.haoma.ly from different HTML documents.
+  if (!isAsset) {
+    out.headers.set('cache-control', 'no-store, max-age=0');
+    out.headers.delete('etag');
+    out.headers.delete('last-modified');
+  }
   return out;
 }
 
