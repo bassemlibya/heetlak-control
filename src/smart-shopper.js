@@ -65,7 +65,7 @@
     return '<div class="acmsg ' + (ok ? 'ok' : 'err') + '" style="margin-bottom:4px">' + ic(ok ? 'check' : 'alert', 18) + '<span class="sp">' + esc(text) + '</span></div>';
   }
 
-  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
+  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, expandedNote: null, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
   S.smartDrv = S.smartDrv || { data: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', detail: null, fp: '', busy: null, hbAt: 0 };
 
   /* ===================== CUSTOMER ===================== */
@@ -165,6 +165,7 @@
   }
 
   var UNITS_SS = ['piece','pack','box','carton','kg','gram','liter','other'];
+  var NOTE_OPTS = ['طازج', 'عبوة كبيرة', 'بدون بديل', 'تأكد من التاريخ', 'كمية إضافية'];
   function unitLabelSS(u) {
     var map = { piece:['قطعة','Piece'], pack:['علبة','Pack'], box:['صندوق','Box'], carton:['كرتون','Carton'], kg:['كجم','kg'], gram:['غرام','g'], liter:['لتر','L'], other:['أخرى','Other'] };
     var x = map[u] || map.other;
@@ -275,9 +276,16 @@
           '<select class="f2" data-item="' + esc(it.id) + '" data-field="unit" style="height:36px;min-width:0;padding:0 4px;font-size:12px" aria-label="unit">' +
             UNITS_SS.map(function (u) { return '<option value="' + u + '"' + (it.unit === u ? ' selected' : '') + '>' + unitLabelSS(u) + '</option>'; }).join('') +
           '</select>' +
-          '<input class="f2" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة','Note') + '" style="height:36px;min-width:0;font-size:12px" aria-label="notes">' +
+          '<div style="display:flex;align-items:center;gap:3px;min-width:0">' +
+            '<input class="f2" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة','Note') + '" style="height:36px;min-width:0;flex:1;font-size:12px" aria-label="notes">' +
+            '<button type="button" data-a="ssNoteExpand:' + esc(it.id) + '" aria-label="' + L('توسيع الملاحظة','Expand note') + '" style="width:26px;height:36px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--acc);font-size:13px;flex:none">⤢</button>' +
+          '</div>' +
           '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="width:32px;height:32px" aria-label="actions"><span style="font-size:18px;line-height:1">⋮</span></button>' +
         '</div>' +
+        (S.smart.expandedNote === it.id ? '<div style="padding:8px;background:var(--tint);border-radius:10px;display:flex;flex-direction:column;gap:6px">' +
+          '<textarea data-item="' + esc(it.id) + '" data-field="notes" placeholder="' + L('اكتب ملاحظة مفصلة...','Write a detailed note...') + '" style="min-height:64px;width:100%;border:1px solid var(--line);border-radius:9px;padding:7px;background:var(--surface);font-size:12px;resize:vertical" aria-label="notes">' + esc(it.notes || '') + '</textarea>' +
+          '<div class="chips" style="flex-wrap:wrap">' + NOTE_OPTS.map(function (o, oi) { return '<button type="button" class="chip" data-a="ssNoteOpt:' + esc(it.id) + ':' + oi + '">' + esc(o) + '</button>'; }).join('') + '</div>' +
+        '</div>' : '') +
         '<input type="file" id="ssi_' + esc(it.id) + '" data-ssi="' + esc(it.id) + '" accept="image/*" style="display:none">' +
         menu +
       '</div>';
@@ -477,6 +485,15 @@
     saveDraftSS(); render();
   };
   X.ssTipImages = function () { S.smart.msg = L('أضف صنفاً ثم اختر ⋮ لإرفاق صورة.','Add an item, then choose ⋮ to attach an image.'); S.smart.msgType = 'ok'; render(); };
+  X.ssNoteExpand = function (v) { S.smart.expandedNote = (S.smart.expandedNote === v) ? null : v; render(); };
+  X.ssNoteOpt = function (v) {
+    var parts = String(v).split(':'); var oi = parseInt(parts.pop(), 10); var id = parts.join(':');
+    var it = (S.smart.d.items || []).filter(function (x) { return x.id === id; })[0];
+    var opt = NOTE_OPTS[oi]; if (!it || !opt) return;
+    var cur = (it.notes || '').trim();
+    it.notes = cur ? (cur + ' · ' + opt) : opt;
+    saveDraftSS(); render();
+  };
   X.ssAddrPick = function (v) {
     var a = (S.smart.addrs || []).filter(function (x) { return x.id === v; })[0];
     if (!a) return;
