@@ -247,45 +247,42 @@
         return '<button class="chip" data-a="ssAddrPick:' + esc(a.id) + '">' + ic('pin', 14) + ' ' + esc(a.label || a.area || L('عنوان', 'Address')) + '</button>';
       }).join('') + '</div>';
     }
-    // items table
-    var itemsHtml = (d.items || []).map(function (it, idx) {
+    // items table (one line per item: name, qty, unit, note)
+    var itemsRows = (d.items || []).map(function (it, idx) {
       var menuOpen = S.smart.openMenu === it.id;
-      var thumb = it.image ? '<img src="' + esc(it.image) + '" style="width:52px;height:52px;object-fit:cover;border-radius:12px" alt="">' : '<span class="muted" style="font-size:12px">' + L('لا صورة','No image') + '</span>';
+      var thumbSm = it.image ? '<img src="' + esc(it.image) + '" style="width:22px;height:22px;object-fit:cover;border-radius:6px;flex:none" alt="">' : '';
       var menu = menuOpen ? (
         '<div class="card" style="padding:6px;display:flex;flex-direction:column;gap:4px">' +
         '<button class="grow" style="min-height:40px" data-a="ssImgPick:' + esc(it.id) + '">' + L('إرفاق صورة','Attach image') + '</button>' +
         (it.image ? '<button class="grow" style="min-height:40px" data-a="ssImgRemove:' + esc(it.id) + '">' + L('إزالة الصورة','Remove image') + '</button>' : '') +
+        '<button class="grow" style="min-height:40px" data-a="ssMove:' + esc(it.id) + ':-1">' + L('نقل لأعلى','Move up') + '</button>' +
+        '<button class="grow" style="min-height:40px" data-a="ssMove:' + esc(it.id) + ':1">' + L('نقل لأسفل','Move down') + '</button>' +
         '<button class="grow danger" style="min-height:40px" data-a="ssDelItem:' + esc(it.id) + '">' + L('حذف','Delete') + '</button>' +
         '<button class="grow" style="min-height:40px" data-a="ssMenuClose">' + L('إغلاق','Close') + '</button>' +
         '</div>'
       ) : '';
-      return '<div class="card ss-item" data-id="' + esc(it.id) + '" style="display:flex;flex-direction:column;gap:8px;padding:12px">' +
-        '<div class="row" style="gap:8px;align-items:center">' +
-          '<div style="display:flex;flex-direction:column;gap:2px">' +
-            '<button class="ib s" data-a="ssMove:' + esc(it.id) + ':-1" style="width:26px;height:22px;border-radius:6px;font-size:11px" aria-label="up">▲</button>' +
-            '<button class="ib s" data-a="ssMove:' + esc(it.id) + ':1" style="width:26px;height:22px;border-radius:6px;font-size:11px" aria-label="down">▼</button>' +
+      return '<div class="ss-item" data-id="' + esc(it.id) + '" style="display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid var(--line-2)">' +
+        '<div style="display:grid;grid-template-columns:28px minmax(110px,1.6fr) 108px 92px minmax(90px,1fr) 34px;gap:6px;align-items:center">' +
+          '<span style="width:24px;height:24px;border-radius:50%;background:var(--tint);color:var(--acc);display:flex;align-items:center;justify-content:center;font:700 11px Inter;flex:none">' + (idx + 1) + '</span>' +
+          '<div style="display:flex;align-items:center;gap:5px;min-width:0">' + thumbSm +
+            '<input class="f2" data-item="' + esc(it.id) + '" data-field="name" value="' + esc(it.name || '') + '" placeholder="' + L('اسم الصنف','Product name') + '" style="flex:1;min-width:0;height:36px" aria-label="name">' +
           '</div>' +
-          '<span style="width:26px;height:26px;border-radius:50%;background:var(--tint);color:var(--acc);display:flex;align-items:center;justify-content:center;font:700 12px Inter;flex:none">' + (idx + 1) + '</span>' +
-          '<input class="f2" data-item="' + esc(it.id) + '" data-field="name" value="' + esc(it.name || '') + '" placeholder="' + L('اسم الصنف','Product name') + '" style="flex:1;min-width:0" aria-label="name">' +
-          '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="width:40px;height:40px" aria-label="actions"><span style="font-size:20px;line-height:1">⋮</span></button>' +
-        '</div>' +
-        '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">' +
-          '<div class="qty" style="display:flex;align-items:center;border:1px solid var(--line);border-radius:9px;height:36px;overflow:hidden">' +
-            '<button type="button" data-a="ssQtyDelta:' + esc(it.id) + ':-1" style="width:30px;height:100%;border:0;background:var(--surface);color:var(--acc);font-weight:bold;font-size:16px">−</button>' +
-            '<input class="num" type="number" step="0.1" min="0.1" data-item="' + esc(it.id) + '" data-field="qty" value="' + esc(it.qty || 1) + '" style="width:46px;border:0;text-align:center;background:transparent" aria-label="qty">' +
-            '<button type="button" data-a="ssQtyDelta:' + esc(it.id) + ':1" style="width:30px;height:100%;border:0;background:var(--surface);color:var(--acc);font-weight:bold;font-size:16px">+</button>' +
+          '<div style="display:flex;align-items:center;border:1px solid var(--line);border-radius:9px;height:36px;overflow:hidden">' +
+            '<button type="button" data-a="ssQtyDelta:' + esc(it.id) + ':-1" style="width:26px;height:100%;border:0;background:var(--surface);color:var(--acc);font-weight:bold;font-size:15px">−</button>' +
+            '<input class="num" type="number" step="0.1" min="0.1" data-item="' + esc(it.id) + '" data-field="qty" value="' + esc(it.qty || 1) + '" style="width:40px;border:0;text-align:center;background:transparent;font-size:12px" aria-label="qty">' +
+            '<button type="button" data-a="ssQtyDelta:' + esc(it.id) + ':1" style="width:26px;height:100%;border:0;background:var(--surface);color:var(--acc);font-weight:bold;font-size:15px">+</button>' +
           '</div>' +
-          '<select class="f2" data-item="' + esc(it.id) + '" data-field="unit" style="flex:1;min-width:110px" aria-label="unit">' +
+          '<select class="f2" data-item="' + esc(it.id) + '" data-field="unit" style="height:36px;min-width:0;padding:0 4px;font-size:12px" aria-label="unit">' +
             UNITS_SS.map(function (u) { return '<option value="' + u + '"' + (it.unit === u ? ' selected' : '') + '>' + unitLabelSS(u) + '</option>'; }).join('') +
           '</select>' +
+          '<input class="f2" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة','Note') + '" style="height:36px;min-width:0;font-size:12px" aria-label="notes">' +
+          '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="width:32px;height:32px" aria-label="actions"><span style="font-size:18px;line-height:1">⋮</span></button>' +
         '</div>' +
-        '<input class="f2" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة (اختياري)','Notes (optional)') + '" aria-label="notes">' +
-        '<div class="row" style="gap:8px;align-items:center">' + thumb +
-          '<input type="file" id="ssi_' + esc(it.id) + '" data-ssi="' + esc(it.id) + '" accept="image/*" style="display:none">' +
-        '</div>' +
+        '<input type="file" id="ssi_' + esc(it.id) + '" data-ssi="' + esc(it.id) + '" accept="image/*" style="display:none">' +
         menu +
       '</div>';
     }).join('');
+    var itemsHtml = itemsRows ? ('<div style="overflow-x:auto"><div style="min-width:500px"><div style="display:grid;grid-template-columns:28px minmax(110px,1.6fr) 108px 92px minmax(90px,1fr) 34px;gap:6px;align-items:center;padding:0 0 6px;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px"><span>#</span><span>' + L('اسم الصنف','Item name') + '</span><span style="text-align:center">' + L('الكمية','Qty') + '</span><span>' + L('النوع','Unit') + '</span><span>' + L('الملاحظة','Note') + '</span><span></span></div>' + itemsRows + '</div></div>') : '';
 
     var rows = S.smart.my;
     var listHtml;
