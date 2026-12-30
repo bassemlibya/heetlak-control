@@ -10,6 +10,9 @@
   document.head.appendChild(st);
 
   const P = () => API_BASE;
+  const acctCacheKey = () => 'h_acct_' + (DB.me || 'u0');
+  const readAcctCache = () => { try { const r = localStorage.getItem(acctCacheKey()); return r ? JSON.parse(r) : null; } catch (e) { return null; } };
+  const writeAcctCache = (pf, stt) => { try { localStorage.setItem(acctCacheKey(), JSON.stringify({ profile: pf, stats: stt, ts: Date.now() })); } catch (e) {} };
   const msg = (text, type, ms) => { S.acct.msg = text; S.acct.msgType = type || 'ok'; S.acct.msgT = Date.now() + (ms || 4000); render(); };
   const errTxt = (e) => {
     const c = (e && e.code) || '';
@@ -75,6 +78,11 @@
     if (!P()) return;
     if (A().loading) return;
     if (A().loaded && !force) return;
+    // Show cached data immediately so the tab opens fast, while refreshing in background.
+    if (!A().profile) {
+      const c = readAcctCache();
+      if (c && c.profile) { A().profile = c.profile; A().stats = c.stats || A().stats; }
+    }
     A().loading = true; A().err = '';
     if (S.s.n === 'me' || S.role === 'c') render();
     try {
@@ -82,9 +90,11 @@
       if (DB.me === 'u0') { A().profile = null; A().err = 'unauthorized'; A().loaded = true; A().loading = false; render(); return; }
       const [pf, stt] = await Promise.all([req('GET', '/api/account/profile'), req('GET', '/api/account/stats')]);
       A().profile = pf; A().stats = stt; A().loaded = true; A().err = '';
+      writeAcctCache(pf, stt);
     } catch (e) {
       if (e.code === 'unauthorized') { A().profile = null; A().err = 'unauthorized'; }
       else { A().err = e.code || 'network'; }
+      if (A().profile) A().loaded = true;
     }
     A().loading = false; render();
   }
@@ -103,7 +113,7 @@
   }
   function guard() {
     if (!P()) return emptyC('alert', L('لا يوجد اتصال بالخادم', 'No server connection'), L('إعدادات التطبيق تحتاج خادماً. أعد المحاولة لاحقاً.', 'App settings need a server. Try again later.'));
-    if (A().loading && !A().loaded) return skel();
+    if (A().loading && !A().profile) return skel();
     if (!A().profile) {
       if (A().err === 'unauthorized') return emptyC('user', L('سجّل دخولك لإدارة حسابك', 'Sign in to manage your account'), L('طلباتك وعناوينك ومحفظتك وتقييماتك وإعداداتك.', 'Your orders, addresses, wallet, ratings and settings.')) + `<button class="btn p" data-a="go:login">${L('تسجيل الدخول', 'Sign in')}</button>`;
       return banner() + emptyC('alert', L('تعذّر تحميل الحساب', 'Could not load the account'), L('تحقق من الاتصال وأعد المحاولة.', 'Check your connection and try again.')) + `<button class="btn p" data-a="acRetry">${L('إعادة المحاولة', 'Retry')}</button>`;
@@ -131,6 +141,7 @@
   const meOld = V.me;
   V.me = function () {
     if (S.role !== 'c') return meOld();
+    if (!A().loaded && !A().loading) load();
     const g = guard(); if (g) return g;
     const pf = A().profile, s = A().stats || { total: 0, completed: 0, active: 0, cancelled: 0, reviews: 0 }, u = pf.user;
     const since = u.createdAt ? new Date(u.createdAt).toLocaleDateString(S.lang === 'ar' ? 'ar-LY' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
@@ -777,5 +788,5 @@ ${sec(L('الشركة المالكة', 'Owning company'), L('HEETLAK جزء من
   window.addEventListener('popstate', () => { if (!DB.me || DB.me === 'u0') { if (!['login', 'reg', 'home', 'explore', 'cats', 'cart'].includes(S.s.n)) { S.s = { n: 'login' }; render(); } } });
 
   // Boot: load the server session data if a session already exists.
-  setTimeout(() => { if (P()) load(); }, 900);
+  if (P()) load();
 })();
