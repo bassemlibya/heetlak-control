@@ -253,6 +253,7 @@
       var thumbSm = it.image ? '<img src="' + esc(it.image) + '" style="width:18px;height:18px;object-fit:cover;border-radius:5px;flex:none" alt="">' : '';
       var menu = menuOpen ? (
         '<div class="card" style="padding:6px;display:flex;flex-direction:column;gap:4px">' +
+        '<input class="f2" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة (اختياري)','Note (optional)') + '" style="height:36px;width:100%;font-size:12px" aria-label="notes">' +
         '<button class="grow" style="min-height:40px" data-a="ssImgPick:' + esc(it.id) + '">' + L('إرفاق صورة','Attach image') + '</button>' +
         (it.image ? '<button class="grow" style="min-height:40px" data-a="ssImgRemove:' + esc(it.id) + '">' + L('إزالة الصورة','Remove image') + '</button>' : '') +
         '<button class="grow" style="min-height:40px" data-a="ssMove:' + esc(it.id) + ':-1">' + L('نقل لأعلى','Move up') + '</button>' +
@@ -262,7 +263,7 @@
         '</div>'
       ) : '';
       return '<div class="ss-item" data-id="' + esc(it.id) + '" style="display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid var(--line-2)">' +
-        '<div style="display:grid;grid-template-columns:22px minmax(0,1.5fr) 78px minmax(0,0.75fr) minmax(0,1.1fr) 26px;gap:4px;align-items:center">' +
+        '<div style="display:grid;grid-template-columns:22px minmax(0,1.6fr) 88px minmax(0,0.9fr) 28px;gap:4px;align-items:center">' +
           '<span style="width:22px;height:22px;border-radius:50%;background:var(--tint);color:var(--acc);display:flex;align-items:center;justify-content:center;font:700 10px Inter;flex:none">' + (idx + 1) + '</span>' +
           '<div style="display:flex;align-items:center;gap:4px;min-width:0">' + thumbSm +
             '<input class="f2" data-item="' + esc(it.id) + '" data-field="name" value="' + esc(it.name || '') + '" placeholder="' + L('اسم الصنف','Product name') + '" style="flex:1;min-width:0;height:34px;padding:0 6px;font-size:12px" aria-label="name">' +
@@ -275,14 +276,13 @@
           '<select class="f2" data-item="' + esc(it.id) + '" data-field="unit" style="height:34px;min-width:0;padding:0 2px;font-size:11px" aria-label="unit">' +
             UNITS_SS.map(function (u) { return '<option value="' + u + '"' + (it.unit === u ? ' selected' : '') + '>' + unitLabelSS(u) + '</option>'; }).join('') +
           '</select>' +
-          '<input class="f2" data-item="' + esc(it.id) + '" data-field="notes" value="' + esc(it.notes || '') + '" placeholder="' + L('ملاحظة','Note') + '" style="height:34px;min-width:0;padding:0 6px;font-size:12px" aria-label="notes">' +
-          '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="width:26px;height:26px;padding:0" aria-label="actions"><span style="font-size:16px;line-height:1">⋮</span></button>' +
+          '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="width:28px;height:28px;padding:0" aria-label="actions"><span style="font-size:16px;line-height:1">⋮</span></button>' +
         '</div>' +
         '<input type="file" id="ssi_' + esc(it.id) + '" data-ssi="' + esc(it.id) + '" accept="image/*" style="display:none">' +
         menu +
       '</div>';
     }).join('');
-    var itemsHtml = itemsRows ? ('<div><div style="display:grid;grid-template-columns:22px minmax(0,1.5fr) 78px minmax(0,0.75fr) minmax(0,1.1fr) 26px;gap:4px;align-items:center;padding:0 0 6px;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px"><span>#</span><span>' + L('اسم الصنف','Item name') + '</span><span style="text-align:center">' + L('الكمية','Qty') + '</span><span>' + L('النوع','Unit') + '</span><span>' + L('الملاحظة','Note') + '</span><span></span></div>' + itemsRows + '</div>') : '';
+    var itemsHtml = itemsRows ? ('<div><div style="display:grid;grid-template-columns:22px minmax(0,1.6fr) 88px minmax(0,0.9fr) 28px;gap:4px;align-items:center;padding:0 0 6px;border-bottom:1px solid var(--line);color:var(--muted);font-size:10px"><span>#</span><span>' + L('اسم الصنف','Item name') + '</span><span style="text-align:center">' + L('الكمية','Qty') + '</span><span>' + L('النوع','Unit') + '</span><span></span></div>' + itemsRows + '</div>') : '';
 
     var rows = S.smart.my;
     var listHtml;
