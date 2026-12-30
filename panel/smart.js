@@ -49,9 +49,9 @@ function corsJson(request, data, status) { return json(data, status || 200, cors
 
 async function readBody(request) {
   const len = +(request.headers.get('content-length') || 0);
-  if (len > 300 * 1024) return { error: 'too_large' };
+  if (len > 4 * 1024 * 1024) return { error: 'too_large' };
   const text = await request.text();
-  if (text.length > 300 * 1024) return { error: 'too_large' };
+  if (text.length > 4 * 1024 * 1024) return { error: 'too_large' };
   if (!text) return { body: {} };
   try {
     const b = JSON.parse(text);
@@ -81,10 +81,18 @@ function customerOrder(row) {
   return {
     id: row.id, category: row.category || 'other', list_text: row.list_text || '',
     city: row.city || '', area: row.area || '', address_text: row.address_text || '',
-    store_name: row.store_name || '', note: row.note || '', status: row.status,
+    store_name: row.store_name || '', store_id: row.store_business_id || row.store_id || '',
+    note: row.note || '', status: row.status,
     assigned_driver_name: row.assigned_driver_name || '',
     claimed: !!(row.claimed_by && row.claim_expires_at && row.claim_expires_at > now()),
     created_at: row.created_at, updated_at: row.updated_at,
+    merchant_user_id: row.merchant_user_id || '', store_business_id: row.store_business_id || '',
+    handover_mode: row.handover_mode || 'pickup', budget: row.budget,
+    replacement_policy: row.replacement_policy || 'ask', picking_status: row.picking_status || 'none',
+    quote_id: row.quote_id || '', quote_version: row.quote_version || 0,
+    payment_status: row.payment_status || 'unpaid', handover_status: row.handover_status || 'none',
+    print_count: row.print_count || 0, scheduled_pickup_at: row.scheduled_pickup_at,
+    delivery_fee: row.delivery_fee || 0, service_fee: row.service_fee || 0,
   };
 }
 function publicPreview(row) {
@@ -138,9 +146,7 @@ export async function handleSmartApi(request, env, url, path, method) {
   /* ---------- customer: create / list / cancel own smart orders ---------- */
   if (isAccount) {
     if (method === 'GET' && path === '/api/account/smart-orders') {
-      const rows = await env.DB.prepare(`SELECT id,category,list_text,city,area,address_text,store_name,note,status,
-          assigned_driver_name,claimed_by,claim_expires_at,created_at,updated_at
-        FROM smart_shopper_orders WHERE customer_user_id = ? ORDER BY created_at DESC LIMIT 100`).bind(U).all();
+      const rows = await env.DB.prepare(`SELECT * FROM smart_shopper_orders WHERE customer_user_id = ? ORDER BY created_at DESC LIMIT 100`).bind(U).all();
       return ok({ orders: (rows.results || []).map(customerOrder) });
     }
 
@@ -151,8 +157,14 @@ export async function handleSmartApi(request, env, url, path, method) {
       const listText = str(p.list_text, 4000);
       if (listText.length < 2) return bad('list_required');
       const category = CATEGORIES.includes(p.category) ? p.category : 'other';
-      const storeName = str(p.store_name, 120);
+      let storeName = str(p.store_name, 120);
       const note = str(p.note, 500);
+      const handoverMode = (p.handover_mode === 'delivery') ? 'delivery' : 'pickup';
+      const budget = (typeof p.budget === 'number' && Number.isFinite(p.budget) && p.budget >= 0) ? Math.round(p.budget) : null;
+      const replacementPolicy = ['ask','similar','same_price','same_brand','remove'].includes(p.replacement_policy) ? p.replacement_policy : 'ask';
+      const scheduledPickup = (typeof p.scheduled_pickup_at === 'number' && Number.isFinite(p.scheduled_pickup_at)) ? Math.round(p.scheduled_pickup_at) : null;
+      const storeBusinessId = str(p.store_id, 80) || str(p.store_business_id, 80);
+      const items = Array.isArray(p.items) ? p.items : [];
       let city = str(p.city, 30);
       let area = str(p.area, 80);
       let addressText = str(p.address_text, 300);
@@ -172,13 +184,130 @@ export async function handleSmartApi(request, env, url, path, method) {
       const urow = await env.DB.prepare('SELECT name, phone FROM users WHERE id = ?').bind(U).first();
       const ts = now();
       const id = 'SS' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
+      // Resolve merchant owner from store business id (if provided).
+      let merchantUserId = null;
+      if (storeBusinessId) {
+        const biz = await env.DB.prepare('SELECT id, owner_user_id, name_ar, name_en FROM businesses WHERE id = ?').bind(storeBusinessId).first();
+        if (biz) {
+          merchantUserId = biz.owner_user_id || null;
+          if (!storeName) storeName = (biz.name_ar || biz.name_en || storeName);
+        }
+      }
       await env.DB.prepare(`INSERT INTO smart_shopper_orders
-        (id,customer_user_id,customer_name,customer_phone,list_text,list_image_url,city,area,address_text,status,assigned_driver_id,assigned_driver_name,store_id,store_name,note,category,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .bind(id, U, (urow && urow.name) || '', (urow && urow.phone) || '', listText, '', city, area, addressText, 'new', null, null, null, storeName, note, category, ts, ts).run();
+        (id,customer_user_id,customer_name,customer_phone,list_text,list_image_url,city,area,address_text,status,assigned_driver_id,assigned_driver_name,store_id,store_name,note,category,created_at,updated_at,
+         merchant_user_id,store_business_id,handover_mode,budget,replacement_policy,scheduled_pickup_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(id, U, (urow && urow.name) || '', (urow && urow.phone) || '', listText, '', city, area, addressText, 'new', null, null, storeBusinessId || null, storeName, note, category, ts, ts,
+          merchantUserId, storeBusinessId || null, handoverMode, budget, replacementPolicy, scheduledPickup).run();
+      // Insert structured items (if provided).
+      if (items.length) {
+        let sort = 0;
+        for (const it of items) {
+          const name = str(it && it.name, 200);
+          if (!name) continue;
+          const qty = (typeof it.qty === 'number' && Number.isFinite(it.qty) && it.qty > 0) ? it.qty : 1;
+          const unit = str(it.unit, 40);
+          const brand = str(it.brand, 80);
+          const notes = str(it.notes, 300);
+          const image = str(it.image_url, 200000);
+          const rp = ['ask','similar','same_price','same_brand','remove'].includes(it.replacement_policy) ? it.replacement_policy : replacementPolicy;
+          const iid = 'SSI' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+          await env.DB.prepare(`INSERT INTO smart_shopper_items (id,order_id,name,qty,unit,brand,notes,image_url,replacement_policy,sort_order,status,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            .bind(iid, id, name, qty, unit, brand, notes, image, rp, sort++, 'pending', ts, ts).run();
+        }
+      }
       await ID.identityAudit(env, 'user', U, 'smart_order_created', 'smart_order', id, null, listText.slice(0, 80), 'smart_shopper');
       const row = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ?').bind(id).first();
       return ok({ ok: true, order: customerOrder(row) }, 201);
+    }
+
+    // GET detail
+    const gd = path.match(/^\/api\/account\/smart-orders\/([^/]+)$/);
+    if (gd && method === 'GET') {
+      const id = decodeURIComponent(gd[1]);
+      const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
+      if (!o) return bad('not_found', 404);
+      const items = (await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE order_id = ? ORDER BY sort_order').bind(id).all()).results || [];
+      const quotes = (await env.DB.prepare('SELECT * FROM shopping_quotes WHERE order_id = ? ORDER BY created_at DESC').bind(id).all()).results || [];
+      const payments = (await env.DB.prepare('SELECT * FROM smart_shopper_payment_allocations WHERE order_id = ?').bind(id).all()).results || [];
+      const pickup = await env.DB.prepare('SELECT * FROM smart_shopper_pickup_records WHERE order_id = ?').bind(id).first();
+      return ok({ order: customerOrder(o), items, quotes, payments, pickup });
+    }
+
+    // Approve quote
+    const aq = path.match(/^\/api\/account\/smart-orders\/([^/]+)\/approve-quote$/);
+    if (aq && method === 'POST') {
+      const id = decodeURIComponent(aq[1]);
+      const parsed = await readBody(request);
+      const p = parsed.body || {};
+      const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
+      if (!o) return bad('not_found', 404);
+      const qid = str(p.quote_id, 80) || o.quote_id;
+      const q = await env.DB.prepare('SELECT * FROM shopping_quotes WHERE id = ? AND order_id = ?').bind(qid, id).first();
+      if (!q) return bad('not_found', 404);
+      const ts = now();
+      await env.DB.prepare("UPDATE shopping_quotes SET status='approved', approved_at=? WHERE id=?").bind(ts, qid).run();
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='AWAITING_PAYMENT', quote_id=?, quote_version=?, updated_at=? WHERE id=?").bind(qid, q.version || o.quote_version || 1, ts, id).run();
+      await ID.identityAudit(env, 'user', U, 'smart_quote_approved', 'smart_order', id, o.status, 'AWAITING_PAYMENT', 'smart_shopper');
+      return ok({ ok: true });
+    }
+
+    // Reject quote
+    const rq = path.match(/^\/api\/account\/smart-orders\/([^/]+)\/reject-quote$/);
+    if (rq && method === 'POST') {
+      const id = decodeURIComponent(rq[1]);
+      const parsed = await readBody(request);
+      const p = parsed.body || {};
+      const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
+      if (!o) return bad('not_found', 404);
+      const qid = str(p.quote_id, 80) || o.quote_id;
+      const ts = now();
+      if (qid) await env.DB.prepare("UPDATE shopping_quotes SET status='rejected' WHERE id=?").bind(qid).run();
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='AWAITING_CUSTOMER_APPROVAL', updated_at=? WHERE id=?").bind(ts, id).run();
+      await ID.identityAudit(env, 'user', U, 'smart_quote_rejected', 'smart_order', id, o.status, 'rejected', 'smart_shopper');
+      return ok({ ok: true });
+    }
+
+    // Payment allocation
+    const pay = path.match(/^\/api\/account\/smart-orders\/([^/]+)\/payment$/);
+    if (pay && method === 'POST') {
+      const id = decodeURIComponent(pay[1]);
+      const parsed = await readBody(request);
+      if (parsed.error) return bad(parsed.error, 400);
+      const p = parsed.body || {};
+      const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
+      if (!o) return bad('not_found', 404);
+      const allocs = Array.isArray(p.allocations) ? p.allocations : [];
+      if (!allocs.length) return bad('bad_allocations');
+      const ts = now();
+      // idempotency: if already paid, return ok
+      if (o.payment_status === 'paid') return ok({ ok: true, already: true });
+      let total = 0;
+      for (const a of allocs) {
+        const method = str(a.method, 20);
+        const amount = intIn(a.amount, 1, 100000000);
+        if (!method || !amount) return bad('bad_allocations');
+        total += amount;
+        const aid = 'SPA' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+        await env.DB.prepare('INSERT INTO smart_shopper_payment_allocations (id,order_id,method,amount,ref,status,created_at,created_by) VALUES (?,?,?,?,?,?,?,?)')
+          .bind(aid, id, method, amount, str(a.ref, 120), 'confirmed', ts, U).run();
+      }
+      await env.DB.prepare("UPDATE smart_shopper_orders SET payment_status='paid', status='READY_FOR_HANDOVER', updated_at=? WHERE id=?").bind(ts, id).run();
+      await ID.identityAudit(env, 'user', U, 'smart_payment', 'smart_order', id, o.status, 'paid', 'smart_shopper');
+      return ok({ ok: true, total });
+    }
+
+    // Confirm pickup (customer)
+    const cp = path.match(/^\/api\/account\/smart-orders\/([^/]+)\/confirm-pickup$/);
+    if (cp && method === 'POST') {
+      const id = decodeURIComponent(cp[1]);
+      const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
+      if (!o) return bad('not_found', 404);
+      const ts = now();
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='CUSTOMER_PICKED_UP', handover_status='picked_up', updated_at=? WHERE id=?").bind(ts, id).run();
+      await ID.identityAudit(env, 'user', U, 'smart_customer_picked_up', 'smart_order', id, o.status, 'CUSTOMER_PICKED_UP', 'smart_shopper');
+      return ok({ ok: true });
     }
 
     const cm = path.match(/^\/api\/account\/smart-orders\/([^/]+)\/cancel$/);
@@ -186,7 +315,7 @@ export async function handleSmartApi(request, env, url, path, method) {
       const id = decodeURIComponent(cm[1]);
       const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
       if (!o) return bad('not_found', 404);
-      if (!['new', 'assigned'].includes(o.status)) return bad('cancel_not_allowed', 409);
+      if (!['new', 'assigned', 'MERCHANT_REVIEW', 'AWAITING_CUSTOMER_APPROVAL', 'AWAITING_PAYMENT'].includes(o.status)) return bad('cancel_not_allowed', 409);
       const ts = now();
       await env.DB.prepare("UPDATE smart_shopper_orders SET status='cancelled', claimed_by=NULL, claimed_at=NULL, claim_expires_at=NULL, updated_at=? WHERE id=? AND customer_user_id=?").bind(ts, id, U).run();
       await ID.identityAudit(env, 'user', U, 'smart_order_cancelled', 'smart_order', id, o.status, 'cancelled', 'smart_shopper');

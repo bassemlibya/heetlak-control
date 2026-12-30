@@ -76,11 +76,20 @@ export async function ensureBusinessSchema(env) {
       status TEXT NOT NULL DEFAULT 'pending', review_note TEXT, created_at INTEGER NOT NULL,
       reviewed_at INTEGER, reviewed_by TEXT, business_id TEXT)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_biz_req_status ON business_requests(status, created_at)'),
+  ]);
+  await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_orders (
       id TEXT PRIMARY KEY, customer_user_id TEXT, customer_name TEXT, customer_phone TEXT,
       list_text TEXT, list_image_url TEXT, city TEXT, area TEXT, address_text TEXT,
       status TEXT NOT NULL DEFAULT 'new', assigned_driver_id TEXT, assigned_driver_name TEXT,
-      store_id TEXT, store_name TEXT, note TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
+      store_id TEXT, store_name TEXT, note TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      merchant_user_id TEXT, store_business_id TEXT, handover_mode TEXT NOT NULL DEFAULT 'pickup',
+      budget INTEGER, replacement_policy TEXT NOT NULL DEFAULT 'ask', picking_status TEXT NOT NULL DEFAULT 'none',
+      quote_id TEXT, quote_version INTEGER NOT NULL DEFAULT 0, payment_status TEXT NOT NULL DEFAULT 'unpaid',
+      handover_status TEXT NOT NULL DEFAULT 'none', print_count INTEGER NOT NULL DEFAULT 0,
+      last_printed_at INTEGER, printed_by TEXT, scheduled_pickup_at INTEGER, capacity_slot TEXT,
+      cancelled_reason TEXT, refund_status TEXT, dispute_note TEXT,
+      delivery_fee INTEGER NOT NULL DEFAULT 0, service_fee INTEGER NOT NULL DEFAULT 0)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_status ON smart_shopper_orders(status, created_at)'),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS shopping_quotes (
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, driver_user_id TEXT, items TEXT,
@@ -92,7 +101,71 @@ export async function ensureBusinessSchema(env) {
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, quote_id TEXT, final_total INTEGER NOT NULL DEFAULT 0,
       receipt_url TEXT, note TEXT, created_at INTEGER NOT NULL, created_by TEXT)`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_receipts_order ON shopping_receipts(order_id)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_items (
+      id TEXT PRIMARY KEY, order_id TEXT NOT NULL, name TEXT NOT NULL, qty REAL NOT NULL DEFAULT 1,
+      unit TEXT NOT NULL DEFAULT '', brand TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '', replacement_policy TEXT NOT NULL DEFAULT 'ask',
+      sort_order INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
+      found_qty REAL, actual_qty REAL, actual_price INTEGER, line_total INTEGER,
+      substitute_name TEXT, substitute_qty REAL, substitute_price INTEGER,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_items_order ON smart_shopper_items(order_id, sort_order)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_substitutions (
+      id TEXT PRIMARY KEY, order_id TEXT NOT NULL, item_id TEXT NOT NULL,
+      original_name TEXT NOT NULL, substitute_name TEXT NOT NULL,
+      original_price INTEGER, substitute_price INTEGER, reason TEXT NOT NULL DEFAULT '',
+      approved INTEGER NOT NULL DEFAULT 0, approved_at INTEGER, created_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_subs_order ON smart_shopper_substitutions(order_id)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_payment_allocations (
+      id TEXT PRIMARY KEY, order_id TEXT NOT NULL, method TEXT NOT NULL, amount INTEGER NOT NULL DEFAULT 0,
+      ref TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '')`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_pay_order ON smart_shopper_payment_allocations(order_id)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_pickup_records (
+      id TEXT PRIMARY KEY, order_id TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'pickup',
+      qr_code TEXT NOT NULL DEFAULT '', code TEXT NOT NULL DEFAULT '',
+      verified_at INTEGER, verified_by TEXT, delivered_at INTEGER, delivered_by TEXT,
+      rider_id TEXT, created_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_pickup_order ON smart_shopper_pickup_records(order_id)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_print_logs (
+      id TEXT PRIMARY KEY, order_id TEXT NOT NULL, printed_by TEXT NOT NULL, printed_at INTEGER NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1, format TEXT NOT NULL DEFAULT 'thermal')`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_print_order ON smart_shopper_print_logs(order_id)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS smart_shopper_audit (
+      id TEXT PRIMARY KEY, order_id TEXT NOT NULL, actor_type TEXT NOT NULL DEFAULT 'system',
+      actor_id TEXT NOT NULL DEFAULT '', action TEXT NOT NULL, from_status TEXT, to_status TEXT,
+      data TEXT, created_at INTEGER NOT NULL)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_audit_order ON smart_shopper_audit(order_id, created_at)'),
   ]);
+  // Idempotent alters for pre-existing deployments.
+  const smartAlters = [
+    "ALTER TABLE smart_shopper_orders ADD COLUMN merchant_user_id TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN store_business_id TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN handover_mode TEXT NOT NULL DEFAULT 'pickup'",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN budget INTEGER",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN replacement_policy TEXT NOT NULL DEFAULT 'ask'",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN picking_status TEXT NOT NULL DEFAULT 'none'",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN quote_id TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN quote_version INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN handover_status TEXT NOT NULL DEFAULT 'none'",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN print_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN last_printed_at INTEGER",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN printed_by TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN scheduled_pickup_at INTEGER",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN capacity_slot TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN cancelled_reason TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN refund_status TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN dispute_note TEXT",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN delivery_fee INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN service_fee INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smart_shopper_orders ADD COLUMN prep_time_min INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE shopping_quotes ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE shopping_quotes ADD COLUMN expires_at INTEGER",
+  ];
+  for (const sql of smartAlters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
+  try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_store ON smart_shopper_orders(store_business_id, status)').run(); } catch (e) {}
+  try { await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_smart_orders_merchant ON smart_shopper_orders(merchant_user_id, status)').run(); } catch (e) {}
 }
 
 async function getAdmin(request, env) {
