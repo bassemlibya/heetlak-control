@@ -560,5 +560,196 @@ export async function handleMerchantApi(request, env, url, path, method) {
     });
   }
 
+  /* ---------- Smart Shopper (merchant-based) ---------- */
+  // List smart shopper orders for this merchant's businesses
+  if (method === 'GET' && path === '/api/merchant/smart-orders') {
+    const bizFilter = str(url.searchParams.get('business_id') || '', 80);
+    const status = url.searchParams.get('status') || '';
+    let scope = accesses;
+    if (bizFilter) { scope = scope.filter((a) => a.business_id === bizFilter); if (!scope.length) return bad('forbidden', 403); }
+    const ids = [...new Set(scope.map((a) => a.business_id))];
+    if (!ids.length) return ok({ orders: [] });
+    const ph = ids.map(() => '?').join(',');
+    let sql = 'SELECT * FROM smart_shopper_orders WHERE store_business_id IN (' + ph + ')';
+    const binds = [...ids];
+    if (status) { sql += ' AND status = ?'; binds.push(status); }
+    sql += ' ORDER BY created_at DESC LIMIT 200';
+    const rows = await env.DB.prepare(sql).bind(...binds).all();
+    return ok({ orders: (rows.results || []).map((r) => ({ ...r })) });
+  }
+
+  const smDetail = path.match(/^\/api\/merchant\/smart-orders\/([^/]+)$/);
+  if (smDetail && method === 'GET') {
+    const id = decodeURIComponent(smDetail[1]);
+    const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ?').bind(id).first();
+    if (!o) return bad('not_found', 404);
+    const accRes = pickOrderAccess(accesses, o.store_id || o.store_business_id, o.store_business_id || o.store_id, 'orders.read');
+    if (accRes.error) return bad(accRes.error, accRes.status);
+    const items = (await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE order_id = ? ORDER BY sort_order').bind(id).all()).results || [];
+    const quotes = (await env.DB.prepare('SELECT * FROM shopping_quotes WHERE order_id = ? ORDER BY created_at DESC').bind(id).all()).results || [];
+    const payments = (await env.DB.prepare('SELECT * FROM smart_shopper_payment_allocations WHERE order_id = ?').bind(id).all()).results || [];
+    const pickup = await env.DB.prepare('SELECT * FROM smart_shopper_pickup_records WHERE order_id = ?').bind(id).first();
+    const prints = (await env.DB.prepare('SELECT * FROM smart_shopper_print_logs WHERE order_id = ? ORDER BY printed_at DESC').bind(id).all()).results || [];
+    return ok({ order: o, items, quotes, payments, pickup, prints, access: accRes.access });
+  }
+
+  const smAct = path.match(/^\/api\/merchant\/smart-orders\/([^/]+)\/(accept|reject|print|picking-start|basket-returned|review-item|quote|ready|confirm-handover|dispute)$/);
+  if (smAct && method === 'POST') {
+    const id = decodeURIComponent(smAct[1]);
+    const act = smAct[2];
+    const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ?').bind(id).first();
+    if (!o) return bad('not_found', 404);
+    const bizId = o.store_business_id || o.store_id;
+    const permMap = { accept: 'orders.accept', reject: 'orders.reject', print: 'orders.read', 'picking-start': 'orders.prepare', 'basket-returned': 'orders.prepare', 'review-item': 'orders.prepare', quote: 'orders.prepare', ready: 'orders.prepare', 'confirm-handover': 'orders.out', dispute: 'orders.read' };
+    const accRes = pickOrderAccess(accesses, o.store_id || bizId, bizId, permMap[act] || 'orders.read');
+    if (accRes.error) return bad(accRes.error, accRes.status);
+    const access = accRes.access;
+    const parsed = await readBody(request);
+    const p = (parsed && parsed.body) || {};
+    const ts = now();
+
+    if (act === 'accept') {
+      const prep = intIn(p.prep_time_min, 1, 600);
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='ACCEPTED', picking_status='none', updated_at=?, prep_time_min=? WHERE id=?").bind(ts, prep || o.prep_time_min || 0, id).run();
+      // store prep_time not in order table? add to note? keep simple
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'accept', o.status, 'ACCEPTED', JSON.stringify({ prep }), ts).run();
+      if (o.customer_user_id) await notifyUser(env, o.customer_user_id, 'smart_order_accepted', 'تم قبول طلبك', 'Order accepted', 'قبل المتجر طلبك', 'Store accepted your request', id, 'smart_accepted:' + id);
+      return ok({ ok: true });
+    }
+    if (act === 'reject') {
+      const reason = str(p.reason, 300);
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='CANCELLED', cancelled_reason=?, updated_at=? WHERE id=?").bind(reason || 'rejected_by_merchant', ts, id).run();
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'reject', o.status, 'CANCELLED', JSON.stringify({ reason }), ts).run();
+      if (o.customer_user_id) await notifyUser(env, o.customer_user_id, 'smart_order_rejected', 'تم رفض طلبك', 'Order rejected', reason || 'رفض المتجر الطلب', reason || 'Store rejected the request', id, 'smart_rejected:' + id);
+      return ok({ ok: true });
+    }
+    if (act === 'print') {
+      const format = str(p.format, 20) || 'thermal';
+      const version = (o.quote_version || 0) + 1; // print version tied to quote version or 1
+      const printVersion = (o.print_count || 0) + 1;
+      await env.DB.prepare('INSERT INTO smart_shopper_print_logs (id,order_id,printed_by,printed_at,version,format) VALUES (?,?,?,?,?,?)')
+        .bind(uid('spl'), id, access.business_id, ts, printVersion, format).run();
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='PICKING_LIST_PRINTED', picking_status='printed', print_count=print_count+1, last_printed_at=?, printed_by=?, updated_at=? WHERE id=?")
+        .bind(ts, access.business_id, ts, id).run();
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'print', o.status, 'PICKING_LIST_PRINTED', JSON.stringify({ format, printVersion }), ts).run();
+      return ok({ ok: true, print_version: printVersion });
+    }
+    if (act === 'picking-start') {
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='SHOPPING_IN_PROGRESS', picking_status='in_progress', updated_at=? WHERE id=?").bind(ts, id).run();
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'picking_start', o.status, 'SHOPPING_IN_PROGRESS', '{}', ts).run();
+      return ok({ ok: true });
+    }
+    if (act === 'basket-returned') {
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='BASKET_RETURNED', picking_status='returned', updated_at=? WHERE id=?").bind(ts, id).run();
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'basket_returned', o.status, 'BASKET_RETURNED', '{}', ts).run();
+      return ok({ ok: true });
+    }
+    if (act === 'review-item') {
+      const itemId = str(p.item_id, 80);
+      if (!itemId) return bad('bad_item');
+      const item = await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE id = ? AND order_id = ?').bind(itemId, id).first();
+      if (!item) return bad('not_found', 404);
+      const status = ['found','not_found','substitute','different_qty','review'].includes(p.status) ? p.status : item.status;
+      const foundQty = (typeof p.found_qty === 'number') ? p.found_qty : item.found_qty;
+      const actualQty = (typeof p.actual_qty === 'number') ? p.actual_qty : item.actual_qty;
+      const actualPrice = (typeof p.actual_price === 'number') ? Math.round(p.actual_price) : item.actual_price;
+      const lineTotal = (actualQty != null && actualPrice != null) ? Math.round(actualQty * actualPrice) : item.line_total;
+      const subName = str(p.substitute_name, 200) || item.substitute_name;
+      const subQty = (typeof p.substitute_qty === 'number') ? p.substitute_qty : item.substitute_qty;
+      const subPrice = (typeof p.substitute_price === 'number') ? Math.round(p.substitute_price) : item.substitute_price;
+      await env.DB.prepare(`UPDATE smart_shopper_items SET status=?, found_qty=?, actual_qty=?, actual_price=?, line_total=?, substitute_name=?, substitute_qty=?, substitute_price=?, updated_at=? WHERE id=?`)
+        .bind(status, foundQty, actualQty, actualPrice, lineTotal, subName, subQty, subPrice, ts, itemId).run();
+      // record substitution if substitute provided
+      if (subName && status === 'substitute') {
+        const sid = uid('subs');
+        await env.DB.prepare('INSERT INTO smart_shopper_substitutions (id,order_id,item_id,original_name,substitute_name,original_price,substitute_price,reason,approved,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+          .bind(sid, id, itemId, item.name, subName, actualPrice, subPrice, str(p.reason, 200), 0, ts).run();
+      }
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='MERCHANT_REVIEWING', picking_status='reviewed', updated_at=? WHERE id=?").bind(ts, id).run();
+      return ok({ ok: true });
+    }
+    if (act === 'quote') {
+      const parsed2 = parsed;
+      const itemsIn = Array.isArray(p.items) ? p.items : [];
+      // upsert prices from items if provided
+      for (const it of itemsIn) {
+        if (!it.id) continue;
+        const price = (typeof it.actual_price === 'number') ? Math.round(it.actual_price) : null;
+        const qty = (typeof it.actual_qty === 'number') ? it.actual_qty : null;
+        const lt = (price != null && qty != null) ? Math.round(price * qty) : null;
+        await env.DB.prepare('UPDATE smart_shopper_items SET actual_price=COALESCE(?,actual_price), actual_qty=COALESCE(?,actual_qty), line_total=COALESCE(?,line_total), status=COALESCE(?,status), updated_at=? WHERE id=? AND order_id=?')
+          .bind(price, qty, lt, it.status || null, ts, it.id, id).run();
+      }
+      const allItems = (await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE order_id = ?').bind(id).all()).results || [];
+      const itemsPayload = allItems.map((it) => ({
+        id: it.id, name: it.name, qty: it.qty, unit: it.unit, actual_qty: it.actual_qty, actual_price: it.actual_price,
+        line_total: it.line_total, status: it.status, substitute_name: it.substitute_name, substitute_price: it.substitute_price,
+      }));
+      let subtotal = 0;
+      for (const it of allItems) { subtotal += Number(it.line_total) || 0; }
+      const deliveryFee = intIn(p.delivery_fee, 0, 100000000);
+      const serviceFee = intIn(p.service_fee, 0, 100000000);
+      const discount = intIn(p.discount, 0, 100000000);
+      const df = (deliveryFee != null) ? deliveryFee : (o.delivery_fee || 0);
+      const sf = (serviceFee != null) ? serviceFee : (o.service_fee || 0);
+      const disc = discount || 0;
+      const total = Math.max(0, subtotal + df + sf - disc);
+      const expiresAt = (typeof p.expires_at === 'number') ? p.expires_at : (ts + 24 * 60 * 60 * 1000);
+      const newVersion = (o.quote_version || 0) + 1;
+      const qid = uid('sq');
+      await env.DB.prepare('INSERT INTO shopping_quotes (id,order_id,driver_user_id,items,subtotal,delivery_fee,service_fee,total,note,status,created_at,expires_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(qid, id, null, JSON.stringify(itemsPayload), subtotal, df, sf, total, str(p.note, 500), 'pending', ts, expiresAt, newVersion).run();
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='QUOTE_READY', quote_id=?, quote_version=?, delivery_fee=?, service_fee=?, updated_at=? WHERE id=?")
+        .bind(qid, newVersion, df, sf, ts, id).run();
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'quote', o.status, 'QUOTE_READY', JSON.stringify({ qid, total, version: newVersion }), ts).run();
+      if (o.customer_user_id) await notifyUser(env, o.customer_user_id, 'smart_quote_ready', 'عرض سعر جاهز', 'Quote ready', 'أرسل المتجر عرض السعر', 'Store sent a quote', id, 'smart_quote:' + id);
+      return ok({ ok: true, quote_id: qid, total, version: newVersion });
+    }
+    if (act === 'ready') {
+      const mode = (p.handover_mode === 'delivery') ? 'delivery' : (o.handover_mode || 'pickup');
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='READY_FOR_HANDOVER', handover_mode=?, updated_at=? WHERE id=?").bind(mode, ts, id).run();
+      // create pickup record
+      const code = Math.random().toString(36).slice(2, 8).toUpperCase();
+      const qr = 'SS-' + id;
+      await env.DB.prepare('INSERT INTO smart_shopper_pickup_records (id,order_id,mode,qr_code,code,created_at) VALUES (?,?,?,?,?,?)')
+        .bind(uid('spr'), id, mode, qr, code, ts).run();
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'ready', o.status, 'READY_FOR_HANDOVER', JSON.stringify({ mode, code }), ts).run();
+      if (o.customer_user_id) await notifyUser(env, o.customer_user_id, 'smart_ready', 'طلبك جاهز', 'Order ready', 'طلبك جاهز للاستلام', 'Your order is ready', id, 'smart_ready:' + id);
+      return ok({ ok: true, code });
+    }
+    if (act === 'confirm-handover') {
+      const mode = o.handover_mode || 'pickup';
+      if (mode === 'pickup') {
+        const code = str(p.code, 20);
+        const rec = await env.DB.prepare('SELECT * FROM smart_shopper_pickup_records WHERE order_id = ?').bind(id).first();
+        if (!rec || (code && code !== rec.code)) return bad('bad_code', 400);
+        await env.DB.prepare("UPDATE smart_shopper_pickup_records SET verified_at=?, verified_by=?, delivered_at=?, delivered_by=? WHERE order_id=?")
+          .bind(ts, access.business_id, ts, access.business_id, id).run();
+        await env.DB.prepare("UPDATE smart_shopper_orders SET status='COMPLETED', handover_status='completed', updated_at=? WHERE id=?").bind(ts, id).run();
+      } else {
+        // delivery: mark delivered (rider assignment separate)
+        await env.DB.prepare("UPDATE smart_shopper_orders SET status='DELIVERED', handover_status='delivered', updated_at=? WHERE id=?").bind(ts, id).run();
+      }
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'handover', o.status, 'COMPLETED', '{}', ts).run();
+      return ok({ ok: true });
+    }
+    if (act === 'dispute') {
+      const note = str(p.note, 500);
+      await env.DB.prepare("UPDATE smart_shopper_orders SET status='DISPUTED', dispute_note=?, updated_at=? WHERE id=?").bind(note, ts, id).run();
+      await env.DB.prepare('INSERT INTO smart_shopper_audit (id,order_id,actor_type,actor_id,action,from_status,to_status,data,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(uid('sa'), id, 'merchant', access.business_id, 'dispute', o.status, 'DISPUTED', JSON.stringify({ note }), ts).run();
+      return ok({ ok: true });
+    }
+    return bad('bad_action', 400);
+  }
+
   return bad('not_found', 404);
 }
