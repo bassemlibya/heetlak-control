@@ -196,33 +196,16 @@ async function submitForm(form) {
   const name = form.dataset.form;
   const val = (n) => { const el = form.querySelector(`[data-form-field="${n}"]`); return el ? String(el.value || '').trim() : ''; };
   if (name === 'login') {
-    const ident = (S.form.ident || '').trim(), password = S.form.password || '';
-    if (!ident || !password) { S.err = L('أدخل رقم الهاتف أو البريد الإلكتروني وكلمة المرور.', 'Enter your phone number or email and password.'); render(); return; }
-    await authCall('/login', { ident, password });
+    const email = (S.form.email || '').trim(), password = S.form.password || '';
+    if (!email || !password) { S.err = L('أدخل البريد الإلكتروني وكلمة المرور.', 'Enter your email and password.'); render(); return; }
+    await authCall('/login', { email, password });
   } else if (name === 'setup') {
-    const nm = (S.form.name || '').trim(), email = (S.form.email || '').trim(), phone = (S.form.phone || '').trim(), pw = S.form.password || '', pw2 = S.form.password2 || '';
+    const nm = (S.form.name || '').trim(), email = (S.form.email || '').trim(), pw = S.form.password || '', pw2 = S.form.password2 || '';
     if (nm.length < 2) { S.err = L('أدخل اسمك (حرفان على الأقل).', 'Enter your name (at least 2 characters).'); render(); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { S.err = L('أدخل بريدًا إلكترونيًا صالحًا.', 'Enter a valid email address.'); render(); return; }
-    if (!/^[0-9+\s-]{6,20}$/.test(phone)) { S.err = L('أدخل رقم هاتف صالحًا.', 'Enter a valid phone number.'); render(); return; }
     if (pw.length < 8) { S.err = L('كلمة المرور يجب أن تكون 8 أحرف على الأقل.', 'Password must be at least 8 characters.'); render(); return; }
     if (pw !== pw2) { S.err = L('كلمتا المرور غير متطابقتين.', 'Passwords do not match.'); render(); return; }
-    await authCall('/setup', { name: nm, email, phone, password: pw, demo: S.form.demo !== false });
-  } else if (name === 'changePhone') {
-    const phone = (S.form.apPhone || '').trim(), cur = S.form.apPassword || '';
-    if (!/^[0-9+\s-]{6,20}$/.test(phone)) { S.err = L('أدخل رقم هاتف صالحًا.', 'Enter a valid phone number.'); render(); return; }
-    if (!cur) { S.err = L('أدخل كلمة المرور للتأكيد.', 'Enter your password to confirm.'); render(); return; }
-    S.busy = true; setBusy(true); S.err = '';
-    try {
-      const r = await api('/change-phone', { method: 'POST', body: JSON.stringify({ phone, currentPassword: cur }) });
-      if (S.admin) S.admin.phone = (r && r.phone) || phone;
-      S.form.apPhone = ''; S.form.apPassword = '';
-      showToast(L('تم حفظ رقم الهاتف.', 'Phone number saved.'), 'ok');
-    } catch (e) {
-      S.err = errText(e);
-    } finally {
-      S.busy = false; setBusy(false); render();
-    }
-    return;
+    await authCall('/setup', { name: nm, email, password: pw, demo: S.form.demo !== false });
   } else if (name === 'changePassword') {
     const cur = S.form.cpCurrent || '';
     const nw = S.form.cpNew || '';
@@ -304,9 +287,9 @@ async function submitForm(form) {
     if (r) { S.form.cbSubject = ''; S.form.cbBody = ''; render(); }
   } else if (name === 'commStaff') {
     const r = await api('/comm/staff', { method: 'POST', body: JSON.stringify({
-      name: val('csfName'), email: val('csfEmail'), phone: val('csfPhone'), password: val('csfPassword'), role: val('csfRole'), dept: val('csfDept'),
+      name: val('csfName'), email: val('csfEmail'), password: val('csfPassword'), role: val('csfRole'), dept: val('csfDept'),
     }) });
-    if (r && r.ok) { showToast(L('تم', 'Done'), 'ok'); S.form.csfName = ''; S.form.csfEmail = ''; S.form.csfPhone = ''; S.form.csfPassword = ''; await loadCommStaff(); }
+    if (r && r.ok) { showToast(L('تم', 'Done'), 'ok'); S.form.csfName = ''; S.form.csfEmail = ''; S.form.csfPassword = ''; await loadCommStaff(); }
     else showToast(L('فشل', 'Failed'), 'err');
   } else if (name === 'commVersion') {
     await doAction('commSetVersion', { current: val('cvCurrent'), latest: val('cvLatest'), updateUrl: val('cvUrl') }, L('تم', 'Done'));
@@ -391,7 +374,7 @@ window.addEventListener('hashchange', () => {
 
 setInterval(async () => {
   if (S.boot !== 'app' || document.hidden || S.busy || !S.data) return;
-  if (S.route.page === 'settings') return;
+  if (S.route.page === 'settings' || S.route.page === 'livemap') return;
   const ae = document.activeElement;
   if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
   const ov = document.getElementById('overlay-root');

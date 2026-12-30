@@ -1,28 +1,24 @@
-# HEETLAK Production Deployment
+# HEETLAK CONTROL — Deployment
 
-## Production
-- Worker: `heetlak-control`
-- Domains: https://admin.haoma.ly, https://heetlak.haoma.ly
-- Database: Cloudflare D1 `heetlak-control-prod` (73debe42-594c-449e-8ea7-2c2ffc4500a9)
-- Source: GitHub `bassemlibya/heetlak-control` (branch `main`)
+## Production (Freebuff Sites)
+- Site: `heetlak-control` (siteId `3f6c1a52-8b7e-4b1e-9d2a-5c4e7f9a1b20`)
+- Preview: https://heetlak-control-cnz6lh-preview.freebuff.site
+- Production: https://heetlak-control-cnz6lh.freebuff.site
+- Manifest: `sites.manifest.json` (entrypoint `./panel/worker.js`, assets `./panel/public`)
+- Database: D1 binding `DB` (separate for preview and production)
 
-## Deploy
+Deploy from the project root with the Sites tool: deploy to preview, check it, then deploy to production and publish.
+
+## Cloudflare Workers (manual)
 ```bash
 cd panel
 npx wrangler deploy --config wrangler.production.toml
 ```
-Or push to `main` to trigger GitHub Actions.
+This path uses the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` GitHub secrets. The workflow runs only by manual dispatch.
 
 ## Rollback
-1. Revert code: `git revert <commit>` and push, or redeploy previous tag `v1.0.0`.
-2. Restore database from backup SQL if needed.
-3. Re-run smoke tests: `/api/status`, `/api/catalog`.
+1. Revert the commit on `main` and push, or redeploy the previous Freebuff Sites deployment.
+2. Restore the database from backup SQL if needed (not part of normal deploys).
 
 ## Secrets
-Set via Wrangler secrets: `RESEND_API_KEY`, `RESALA_API_KEY`, `FIREBASE_SERVICE_ACCOUNT` (Firebase service account JSON for FCM push; see docs/FIREBASE.md).
-
-## Firebase (free tier)
-
-- Push notifications: Cloudflare Worker sends FCM HTTP v1 messages to Android devices registered by the apps. See `docs/FIREBASE.md`.
-- Android app: place `google-services.json` in `android/app/` before building. Without it the build still works but push, Analytics and Crashlytics stay off.
-- App Distribution: manual GitHub workflow `Firebase App Distribution` (needs `FIREBASE_SERVICE_ACCOUNT` and `FIREBASE_ANDROID_APP_ID` repo secrets).
+Set in Sites → Secrets / Wrangler secrets: `RESEND_API_KEY`, `RESALA_API_KEY`, `MIGRATION_TOKEN`.

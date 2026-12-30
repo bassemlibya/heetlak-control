@@ -102,7 +102,7 @@ function pageD1Users() {
     const roles = (x.roles || []).map((r) => `<span class="pill">${esc(L(D1_ROLES[r] ? D1_ROLES[r][0] : r, D1_ROLES[r] ? D1_ROLES[r][1] : r))}</span>`).join(' ');
     return `<tr>
       <td><b>${esc(x.name || '—')}</b><div class="muted num" style="font-size:11px" dir="ltr">${esc(x.haoma_id || '')}</div></td>
-      <td class="num" dir="ltr">${esc(x.phone || '—')}</td>
+      <td class="num" dir="ltr">${esc(x.phone || x.email || '—')}</td>
       <td>${d1StatusPill(x.status)}</td>
       <td>${roles || '—'}</td>
       <td class="num" style="font-size:12px">${fmtDT(x.last_login_at)}</td>
@@ -113,7 +113,7 @@ function pageD1Users() {
   return `<div class="section-title">${icon('users', 17)} ${L('مستخدمو الهوية (D1)', 'Identity users (D1)')} <span class="muted num">${total}</span></div>
   <div class="card">
     <div class="row wrap" style="gap:10px;margin-bottom:12px">
-      <div class="search" style="flex:1;min-width:200px">${icon('search', 16)}<input id="d1Search" type="search" placeholder="${esc(L('بحث بالاسم أو الهاتف أو المعرف', 'Search by name, phone or ID'))}" value="${esc(u.d1Search || '')}" data-d1-search></div>
+      <div class="search" style="flex:1;min-width:200px">${icon('search', 16)}<input id="d1Search" type="search" placeholder="${esc(L('بحث بالاسم أو الهاتف أو البريد أو المعرف', 'Search by name, phone, email or ID'))}" value="${esc(u.d1Search || '')}" data-d1-search></div>
       <select class="input" style="width:auto" data-d1-filter="d1Role"><option value="">${L('كل الأدوار', 'All roles')}</option>${Object.keys(D1_ROLES).map((k) => `<option value="${k}" ${u.d1Role === k ? 'selected' : ''}>${esc(L(D1_ROLES[k][0], D1_ROLES[k][1]))}</option>`).join('')}</select>
       <select class="input" style="width:auto" data-d1-filter="d1Status"><option value="">${L('كل الحالات', 'All statuses')}</option>${Object.keys(D1_STATUS).map((k) => `<option value="${k}" ${u.d1Status === k ? 'selected' : ''}>${esc(L(D1_STATUS[k][1][0], D1_STATUS[k][1][1]))}</option>`).join('')}</select>
     </div>
@@ -241,12 +241,6 @@ function pageSettings() {
     <p class="muted" style="font-size:12.5px;margin-top:10px">${L('كل إجراء يُسجَّل في سجل التدقيق. لا يمكن حذف السجل.', 'Every action is recorded in the audit log. The log cannot be deleted.')}</p>
   </div>
   <div class="card"><div class="card-head"><h3>${L(' الأمان', 'Security')}</h3></div>
-    <form data-form="changePhone" novalidate style="display:flex;flex-direction:column;gap:12px;margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--line)">
-      <div class="muted" style="font-size:12.5px">${L('يمكنك تسجيل الدخول برقم الهاتف أو البريد الإلكتروني.', 'You can sign in with your phone number or email address.')}</div>
-      <label class="field"><span>${L('رقم الهاتف', 'Phone number')}</span><input class="input" dir="ltr" style="text-align:start" type="tel" data-form-field="apPhone" value="${esc(S.form.apPhone || (S.admin && S.admin.phone) || '')}" placeholder="09X XXX XXXX" autocomplete="tel"></label>
-      <label class="field"><span>${L('كلمة المرور الحالية', 'Current password')}</span><input class="input" type="password" data-form-field="apPassword" value="${esc(S.form.apPassword || '')}" autocomplete="current-password"></label>
-      <div class="row" style="justify-content:flex-end"><button class="btn outline" type="submit" ${S.busy ? 'disabled' : ''}>${icon('user', 17)} ${L('حفظ رقم الهاتف', 'Save phone number')}</button></div>
-    </form>
     <form data-form="changePassword" novalidate style="display:flex;flex-direction:column;gap:12px">
       <label class="field"><span>${L('كلمة المرور الحالية', 'Current password')}</span><input class="input" type="password" data-form-field="cpCurrent" value="${esc(S.form.cpCurrent || '')}" autocomplete="current-password"></label>
       <label class="field"><span>${L('كلمة المرور الجديدة', 'New password')}</span><input class="input" type="password" data-form-field="cpNew" value="${esc(S.form.cpNew || '')}" autocomplete="new-password"></label>

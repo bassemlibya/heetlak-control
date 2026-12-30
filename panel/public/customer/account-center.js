@@ -21,8 +21,6 @@
       bad_avatar: ['الصورة غير مقبولة أو كبيرة جداً.', 'The image is not accepted or is too large.'],
       bad_phone: ['أدخل رقماً ليبياً صحيحاً (مثال 0912345678).', 'Enter a valid Libyan number (e.g. 0912345678).'],
       phone_taken: ['هذا الرقم مسجّل لحساب آخر.', 'This number belongs to another account.'],
-      email_taken: ['هذا البريد مسجّل لحساب آخر.', 'This email belongs to another account.'],
-      otp_send_failed: ['تعذّر إرسال رمز التحقق.', 'Could not send the verification code.'],
       same_phone: ['هذا هو رقمك الحالي.', 'This is already your current number.'],
       bad_code: ['الرمز غير صحيح.', 'Incorrect code.'],
       code_expired: ['انتهت صلاحية الرمز. أعد الإرسال.', 'The code expired. Send it again.'],
@@ -175,7 +173,7 @@
     let phoneBox = '';
     if (!pr) phoneBox = `<button class="btn s" data-a="acPhoneStart">${ic('phone', 18)} ${L('تغيير رقم الهاتف (رمز OTP)', 'Change mobile number (OTP)')}</button>`;
     else if (pr.step === 1) phoneBox = `<div><label class="lb" for="ac_np">${L('رقم الهاتف الجديد', 'New mobile number')}</label><div class="in"><span class="pre" dir="ltr">+218</span><input id="ac_np" dir="ltr" inputmode="tel" placeholder="09X XXX XXXX" value="${esc(pr.p || '')}" style="text-align:start"></div><div class="row" style="margin-top:8px"><button class="btn p sp" data-a="acPhoneReq">${L('إرسال رمز التحقق', 'Send verification code')}</button><button class="btn g sp" data-a="acPhoneCancel">${L('إلغاء', 'Cancel')}</button></div></div>`;
-    else phoneBox = `<div class="card" style="background:var(--tint);display:flex;flex-direction:column;gap:8px"><b>${L('أدخل رمز التحقق المرسل إلى', 'Enter the code sent to')} <bdi dir="ltr">${phoneTxt(pr.phone)}</bdi></b><div class="in"><input id="ac_code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" dir="ltr" placeholder="123456" value=""></div><div class="row"><button class="btn p sp" data-a="acPhoneConfirm">${L('تأكيد الرقم الجديد', 'Confirm new number')}</button><button class="btn s sp" data-a="acPhoneReq" ${isBusy('ph') ? 'disabled' : ''}>${L('إعادة الإرسال', 'Resend')}</button><button class="btn g sp" data-a="acPhoneCancel">${L('إلغاء', 'Cancel')}</button></div><div class="muted" style="font-size:12px">${L('صلاحية الرمز 10 دقائق. لا يمكن استخدام رقم مسجّل لحساب آخر.', 'The code is valid for 10 minutes. A number used by another account cannot be used.')}</div></div>`;
+    else phoneBox = `<div class="card" style="background:var(--tint);display:flex;flex-direction:column;gap:8px"><b>${L('أدخل رمز التحقق المرسل إلى', 'Enter the code sent to')} <bdi dir="ltr">${phoneTxt(pr.phone)}</bdi></b><div class="in"><input id="ac_code" inputmode="numeric" autocomplete="one-time-code" maxlength="4" dir="ltr" placeholder="1234" value=""></div><div class="row"><button class="btn p sp" data-a="acPhoneConfirm">${L('تأكيد الرقم الجديد', 'Confirm new number')}</button><button class="btn s sp" data-a="acPhoneReq" ${isBusy('ph') ? 'disabled' : ''}>${L('إعادة الإرسال', 'Resend')}</button><button class="btn g sp" data-a="acPhoneCancel">${L('إلغاء', 'Cancel')}</button></div><div class="muted" style="font-size:12px">${L('صلاحية الرمز 10 دقائق. لا يمكن استخدام رقم مسجّل لحساب آخر.', 'The code is valid for 10 minutes. A number used by another account cannot be used.')}</div></div>`;
     return `${head(L('الملف الشخصي', 'Profile'), 'me')}${banner()}
 <div class="card" style="display:flex;flex-direction:column;align-items:center;gap:8px">${avatarHtml(pf, 88)}<div class="row" style="justify-content:center;gap:8px"><label class="chip on" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">${ic('edit', 15)} ${L('تغيير الصورة', 'Change photo')}<input type="file" accept="image/*" data-acav style="display:none"></label>${pf.profile && pf.profile.avatar ? `<button class="chip" data-a="acAvatarDel">${L('إزالة الصورة', 'Remove photo')}</button>` : ''}</div><div class="muted" style="font-size:12px">${L('تُقص الصورة تلقائياً وتُحفظ على الخادم.', 'The photo is cropped automatically and saved on the server.')}</div></div>
 <div><label class="lb" for="ac_name">${L('الاسم الكامل', 'Full name')}</label><div class="in">${ic('user', 20)}<input id="ac_name" autocomplete="name" value="${esc(u.name)}"></div></div>
@@ -420,6 +418,7 @@ ${t.status === 'closed' ? `<div class="acmsg warn">${ic('lock', 16)} ${L('هذه
  ${arow('pin', L('أذونات الموقع والإشعارات', 'Location & notification permissions'), L('طلب إذن الموقع من الجهاز', 'Request device location permission'), 'acGeoAsk')}
 </div>
 <div class="muted" style="font-size:12px">${L('إذن الإشعارات الفورية يحتاج تطبيقاً أصلياً/خادم إشعارات غير مربوط حالياً.', 'Push notification permission needs a native build/push server, not connected yet.')}</div>
+<div class="card"><b style="font-size:15px">${L('لوحة التحكم (تبديل الشاشات)', 'Control panel (switch screens)')}</b><div class="muted" style="font-size:12px;margin:6px 0">${L('التبديل بين شاشات العميل وصاحب المتجر (إذا كان الحساب يملك أكثر من دور).', 'Switch between customer and store-owner screens (if the account has more than one role).')}</div><div class="chips" style="flex-wrap:wrap">${(Repo.acct().roles||[]).map(r=>`<button class="chip ${S.role===r?'on':''}" data-a="role:${r}">${(RL&&RL[r])?RL[r][S.lang==='ar'?0:1]:r}</button>`).join('')}</div></div>
 <p class="sec">${L('إدارة الحساب', 'Account')}</p><div class="grp">${arow('docs', L('معلومات التطبيق', 'App info'), '', 'go:appInfo')}${arow('trash', L('حذف الحساب', 'Delete account'), L('حذف نهائي مع سياسة الاحتفاظ', 'Permanent deletion with retention policy'), 'delOpen', '', 'danger')}</div>`;
   };
   V.sessions = function () {
@@ -491,7 +490,7 @@ ${sec(L('الشركة المالكة', 'Owning company'), L('HEETLAK جزء من
     async acPhoneConfirm() {
       const pr = S.acct.phoneReq; if (!pr || pr.step !== 2 || isBusy('ph')) return;
       const code = ((document.getElementById('ac_code') || {}).value || '').replace(/\D/g, '');
-      if (code.length !== 6) { msg(L('أدخل الرمز المكوّن من 6 أرقام.', 'Enter the 6-digit code.'), 'err'); return; }
+      if (code.length !== 4) { msg(L('أدخل الرمز المكوّن من 4 أرقام.', 'Enter the 4-digit code.'), 'err'); return; }
       busy('ph', 1); render();
       try { A().profile = await req('POST', '/api/account/phone/confirm', { new_phone: pr.phone, code }); S.acct.phoneReq = null; A().err = ''; msg(L('تم تغيير رقم الهاتف وتوثيقه.', 'Mobile number changed and verified.')); try { await Repo.syncMe(); } catch (e) {} }
       catch (e) { errMsg(e); } finally { busy('ph', 0); render(); }
@@ -728,21 +727,19 @@ ${sec(L('الشركة المالكة', 'Owning company'), L('HEETLAK جزء من
   }
   // Server-backed customer login (replaces the local demo login for the customer app).
   X.login = async function () {
-    const raw = (fv('lp') || '').trim(), pw = fv('lw'); const g = S.lg || (S.lg = { err: '' }); g.err = '';
-    const em = raw.includes('@'), ph = em ? '' : normPh(raw);
-    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw);
+    const ph = normPh(fv('lp')), pw = fv('lw'); const g = S.lg || (S.lg = { err: '' }); g.err = '';
     if (Date.now() < (S.lk || 0)) { render(); return; }
-    if ((em ? !emailOk : !phOk(ph)) || !pw) { g.err = L('أدخل رقم الهاتف أو البريد الإلكتروني وكلمة المرور', 'Enter your phone number or email and password'); render(); return; }
+    if (!phOk(ph) || !pw) { g.err = L('أدخل رقم الجوال وكلمة المرور', 'Enter your mobile number and password'); render(); return; }
     if (isBusy('login')) return; busy('login', 1); render();
     try {
-      await req('POST', '/api/auth/login', em ? { email: raw.toLowerCase(), password: pw } : { phone: ph, password: pw });
+      await req('POST', '/api/auth/login', { phone: ph, password: pw });
       await Repo.syncMe(); A().loaded = false; A().err = '';
       await load(true);
       S.fails = 0; S.fv = {}; S.lk = 0; g.err = '';
       S.s = { n: (S.after && S.after !== 'checkout') ? S.after : 'me' }; S.after = null;
     } catch (e) {
       if (e.code === 'network') g.err = errTxt(e);
-      else { S.fails = (S.fails || 0) + 1; if (S.fails >= 5) { S.lk = Date.now() + 30000; S.fails = 0; g.err = L('محاولات كثيرة. حاول بعد 30 ثانية.', 'Too many attempts. Try again in 30 seconds.'); setTimeout(render, 30500); } else g.err = e.code === 'locked' ? L('محاولات كثيرة. حاول لاحقاً.', 'Too many attempts. Try later.') : L('رقم الهاتف أو البريد الإلكتروني أو كلمة المرور غير صحيحة', 'Incorrect phone number, email or password'); }
+      else { S.fails = (S.fails || 0) + 1; if (S.fails >= 5) { S.lk = Date.now() + 30000; S.fails = 0; g.err = L('محاولات كثيرة. حاول بعد 30 ثانية.', 'Too many attempts. Try again in 30 seconds.'); setTimeout(render, 30500); } else g.err = e.code === 'locked' ? L('محاولات كثيرة. حاول لاحقاً.', 'Too many attempts. Try later.') : L('رقم الجوال أو كلمة المرور غير صحيحة', 'Incorrect mobile number or password'); }
     }
     busy('login', 0); save(); render();
   };

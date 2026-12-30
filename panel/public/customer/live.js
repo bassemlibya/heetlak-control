@@ -183,80 +183,7 @@
   // keep the cart badge in sync with live catalog prices
   var _groups = groups; // original helper is still used by some legacy paths
 
-  /* ---------- server OTP for sign-up ---------- */
-  X.rgs = function (v) {
-    if (v === 'fg') { S.s = { n: 'login' }; S.lg = { err: L('لاستعادة كلمة المرور تواصل مع الدعم عبر التطبيق أو لوحة الإدارة.', 'To reset your password, contact support in the app or the control panel.') }; render(); return; }
-    S.rg = newRg('reg'); S.fv = {}; S.rg.notice = ''; S.rg.channel = ''; S.s = { n: 'reg' }; render();
-  };
-  X.rgre = function () {
-    var R = S.rg; if (!R || R.tries > 5) return;
-    if (!P_()) { R.err = L('لا يوجد اتصال بالخادم.', 'No server connection.'); render(); return; }
-    R.t = 30; R.err = ''; R.notice = L('جارٍ إرسال الرمز…', 'Sending the code…'); render();
-    authFetch('/api/auth/send-otp', { method: 'POST', body: JSON.stringify({ phone: R.phone, email: R.email || '' }) }).then(function (r) {
-      R.channel = (r && r.channel) || 'sms';
-      R.notice = R.channel === 'email'
-        ? L('تعذّر إرسال الرسالة النصية. أرسلنا الرمز إلى بريدك الإلكتروني.', 'SMS could not be sent. We sent the code to your email.')
-        : L('أرسلنا رمزاً مكوناً من 6 أرقام عبر رسالة نصية.', 'We sent a 6-digit code by SMS.');
-      render();
-    }).catch(function (e) { R.notice = ''; R.t = 0; R.err = L('تعذّر إرسال الرمز. تحقق من الرقم والبريد وحاول لاحقاً.', 'Could not send the code. Check the phone number and email and try later.'); render(); });
-  };
-  X.rgn = function () {
-    var R = S.rg; if (!R || R.busy) return; var F = S.fv || {}; R.err = '';
-    if (R.i === 0) {
-      var p = normPh(F.ph); if (!phOk(p)) { R.err = L('أدخل رقماً ليبياً صحيحاً (مثال 0912345678)', 'Enter a valid Libyan number (e.g. 0912345678)'); render(); return; }
-      var em = (F.em || '').trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) { R.err = L('أدخل بريداً إلكترونياً صحيحاً', 'Enter a valid email address'); render(); return; }
-      R.phone = p; R.email = em; R.i = 1; R.t = 0; R.channel = ''; [0, 1, 2, 3, 4, 5].forEach(function (k) { delete F['o' + k]; }); save(); X.rgre(); render(); return;
-    }
-    if (R.i === 1) {
-      var c = [0, 1, 2, 3, 4, 5].map(function (k) { return F['o' + k] || ''; }).join('');
-      if (c.length < 6) { R.err = L('أدخل الرمز كاملاً (6 أرقام)', 'Enter the full 6-digit code'); render(); return; }
-      R.busy = 1; render();
-      authFetch('/api/auth/verify-phone', { method: 'POST', body: JSON.stringify({ phone: R.phone, code: c }) }).then(function () {
-        R.busy = 0; R.i = 2; R.err = ''; delete R.notice; [0, 1, 2, 3, 4, 5].forEach(function (k) { delete F['o' + k]; }); render();
-      }).catch(function (e) { R.busy = 0; R.tries = (R.tries || 0) + 1; [0, 1, 2, 3, 4, 5].forEach(function (k) { delete F['o' + k]; }); R.err = (e && e.message === 'code_expired') ? L('انتهت صلاحية الرمز. أعد الإرسال.', 'The code expired. Send it again.') : L('الرمز غير صحيح', 'Incorrect code'); render(); });
-      return;
-    }
-    var n = (F.nm || '').trim();
-    if (n.length < 2) { R.err = L('أدخل اسمك', 'Enter your name'); render(); return; }
-    if ((F.p1 || '').length < 8 || pwScore(F.p1 || '') < 2) { R.err = L('كلمة المرور ضعيفة: 8 أحرف على الأقل مع حروف وأرقام', 'Weak password: 8+ characters with letters and numbers'); render(); return; }
-    if (F.p1 !== F.p2) { R.err = L('كلمتا المرور غير متطابقتين', 'Passwords do not match'); render(); return; }
-    if (!R.terms) { R.err = L('يلزم الموافقة على الشروط', 'You need to accept the terms'); render(); return; }
-    if (!P_()) { R.err = L('لا يوجد اتصال بالخادم.', 'No server connection.'); render(); return; }
-    R.busy = 1; render();
-    authFetch('/api/auth/register', { method: 'POST', body: JSON.stringify({ phone: R.phone, email: R.email, password: F.p1, name: n }) }).then(async function () {
-      R.busy = 0; await Repo.syncMe(); S.role = 'c'; S.city = R.city; R.done = true; S.fv = {}; save(); render();
-    }).catch(function (e) {
-      R.busy = 0; var m2 = (e && e.message) || '';
-      R.err = m2 === 'phone_taken' ? L('الرقم مسجّل مسبقاً. سجّل دخولك.', 'This number is already registered. Sign in.')
-        : m2 === 'email_taken' ? L('البريد الإلكتروني مسجّل مسبقاً. سجّل دخولك أو استخدم بريداً آخر.', 'This email is already registered. Sign in or use another email.')
-        : m2 === 'email_required' ? L('البريد الإلكتروني مطلوب.', 'Email is required.')
-        : m2 === 'weak_password' ? L('كلمة المرور ضعيفة.', 'Weak password.')
-        : L('تعذّر إنشاء الحساب. حاول مرة أخرى.', 'Could not create the account. Try again.'); render();
-    });
-  };
-  // The 6-digit OTP needs 6 inputs; rebuild the register step-1 view for 6 digits.
-  var V_reg_old = V.reg;
-  V.reg = function () {
-    var h = V_reg_old();
-    if (P_() && S.rg && S.rg.i === 1 && h.indexOf('id="o0"') >= 0) {
-      // replace 4-digit OTP row with 6 boxes
-      h = h.replace(/<div class="otp">[\s\S]*?<\/div>/, '<div class="otp">' + [0, 1, 2, 3, 4, 5].map(function (k) { return '<input id="po' + k + '" class="po" data-pfo="' + k + '" inputmode="numeric" maxlength="1" value="' + esc((S.fv || {})['o' + k] || '') + '" aria-label="' + L('رقم', 'Digit') + ' ' + (k + 1) + '">'; }).join('') + '</div>');
-      if (S.rg.notice) h = h.replace('<div class="er" role="alert"></div>', '<div class="er" role="alert"></div><div class="muted">' + esc(S.rg.notice) + '</div>');
-    }
-    return h;
-  };
-  // Re-apply the 6-digit input behaviour for the extra two boxes.
-  APP.addEventListener('input', function (e) {
-    var t = e.target; if (!t || !t.dataset || t.dataset.pfo === undefined) return;
-    var pf = S.pf; if (pf) return; // payment OTP handled by legacy code
-    var R = S.rg; if (!R) return;
-    t.value = String(t.value || '').replace(/\D/g, '').slice(-1);
-    var k = +String(t.id).slice(2), F = S.fv || {};
-    F['o' + k] = t.value;
-    var nx = document.getElementById('po' + (k + 1)); if (t.value && nx) nx.focus();
-    if (k === 5 && t.value) { var c = [0, 1, 2, 3, 4, 5].map(function (i) { return F['o' + i] || ''; }).join(''); if (/^\d{6}$/.test(c)) X.rgn(); }
-  });
+  /* ---------- registration uses the 4-digit OTP flow from index.html ---------- */
 
   /* ---------- notifications ---------- */
   function loadNotifs() {
@@ -338,6 +265,54 @@
       loadNotifs();
     }
   }, 15000);
+
+  /* ---------- service worker + web push ---------- */
+  var _swReg = null;
+  function _urlBase64ToUint8Array(b64) {
+    const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function registerSW() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('sw.js', { scope: './' }).then(function (reg) { _swReg = reg; }).catch(function () {});
+  }
+  X.enablePush = async function () {
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      try { alert(L('المتصفح لا يدعم الإشعارات الفورية.', 'This browser does not support push notifications.')); } catch (e) {}
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') perm = await Notification.requestPermission();
+    if (perm !== 'granted') { try { alert(L('لم يتم منح إذن الإشعارات.', 'Notification permission not granted.')); } catch (e) {} return; }
+    try {
+      if (!_swReg) _swReg = await navigator.serviceWorker.ready;
+      const r = await authFetch('/api/account/push/vapid-public-key', { method: 'GET' });
+      const pub = r && r.publicKey;
+      if (!pub) { try { alert(L('Push غير مُعدّ على الخادم.', 'Push is not configured on server.')); } catch (e) {} return; }
+      const sub = await _swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: _urlBase64ToUint8Array(pub) });
+      const j = sub.toJSON();
+      await authFetch('/api/account/push/subscribe', { method: 'POST', body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys }) });
+      try { alert(L('تم تفعيل الإشعارات الفورية.', 'Push notifications enabled.')); } catch (e) {}
+    } catch (e) {
+      console.error('enablePush err', e && e.message);
+      try { alert(L('تعذّر تفعيل الإشعارات الفورية.', 'Could not enable push notifications.')); } catch (e2) {}
+    }
+  };
+  X.disablePush = async function () {
+    try {
+      if (_swReg) {
+        const sub = await _swReg.pushManager.getSubscription();
+        if (sub) { await authFetch('/api/account/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: sub.endpoint }) }); await sub.unsubscribe(); }
+      } else {
+        await authFetch('/api/account/push/unsubscribe', { method: 'POST', body: '{}' });
+      }
+    } catch (e) {}
+  };
+  // register SW after load
+  setTimeout(registerSW, 1000);
 
   // Start loading the live catalog right away.
   S.live.addrs = null;

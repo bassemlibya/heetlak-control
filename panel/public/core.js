@@ -82,7 +82,12 @@ const ROLES = { c: ['عميل', 'Customer'], k: ['مندوب', 'Courier'], m: ['
 const D1_ROLES = {
   CUSTOMER: ['عميل', 'Customer'], MERCHANT: ['تاجر', 'Merchant'], BUSINESS_OWNER: ['مالك النشاط', 'Business owner'],
   STORE_MANAGER: ['مدير المتجر', 'Store manager'], EMPLOYEE: ['موظف', 'Employee'], DRIVER: ['مندوب', 'Driver'],
+  RESTAURANT_OWNER: ['صاحب مطعم', 'Restaurant owner'], PHARMACY_OWNER: ['صاحب صيدلية', 'Pharmacy owner'],
+  SUPERMARKET_OWNER: ['صاحب سوبرماركت', 'Supermarket owner'], STORE_OWNER: ['صاحب متجر', 'Store owner'],
+  HOME_BUSINESS_OWNER: ['صاحب مشروع منزلي', 'Home business owner'],
   ADMIN: ['مدير النظام', 'Admin'], SYSTEM_OWNER: ['مالك النظام', 'System owner'],
+  SUPPORT_AGENT: ['موظف دعم', 'Support agent'], OPERATIONS_MANAGER: ['مدير عمليات', 'Operations manager'],
+  FINANCE_MANAGER: ['مدير مالي', 'Finance manager'], ADMINISTRATOR: ['مسؤول إدارة', 'Administrator'],
 };
 const D1_STATUS = { active: ['ok', ['نشط', 'Active']], suspended: ['warn', ['موقوف', 'Suspended']], banned: ['err', ['محظور', 'Banned']], pending: ['warn', ['قيد التفعيل', 'Pending']] };
 const PAY_METHODS = [
@@ -255,11 +260,7 @@ async function api(path, opts = {}) {
   return data;
 }
 const ERR = {
-  bad_credentials: ['رقم الهاتف أو البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'Incorrect phone number, email or password.'],
-  phone_taken: ['رقم الهاتف مستخدم لحساب آخر.', 'This phone number is already registered.'],
-  email_taken: ['البريد الإلكتروني مستخدم لحساب آخر.', 'This email is already registered.'],
-  email_required: ['البريد الإلكتروني مطلوب.', 'Email is required.'],
-  otp_send_failed: ['تعذّر إرسال رمز التحقق.', 'Could not send the verification code.'],
+  bad_credentials: ['البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'Incorrect email or password.'],
   locked: ['محاولات كثيرة. حاول بعد قليل.', 'Too many attempts. Try again shortly.'],
   unauthorized: ['انتهت الجلسة. سجّل الدخول مرة أخرى.', 'Session ended. Sign in again.'],
   setup_done: ['تم إعداد اللوحة بالفعل.', 'The panel is already set up.'],
@@ -280,13 +281,6 @@ const ERR = {
   db_not_bound: ['قاعدة البيانات غير مربوطة.', 'Database is not bound.'],
   server_error: ['خطأ في الخادم. حاول مرة أخرى.', 'Server error. Try again.'],
   not_ready: ['اللوحة غير مهيأة.', 'Panel is not ready.'],
-  has_orders: ['هذا المتجر له طلبات سابقة. استخدم الأرشفة بدل الحذف.', 'This store has past orders. Use archive instead of delete.'],
-  bad_stock: ['كمية المخزون غير صالحة.', 'Stock value is not valid.'],
-  bad_fee: ['رسم التوصيل غير صالح.', 'Delivery fee is not valid.'],
-  push_not_configured: ['إشعارات Firebase غير مهيأة على الخادم.', 'Firebase push is not configured on the server.'],
-  no_drivers: ['لا يوجد مندوبون متاحون.', 'No couriers available.'],
-  bad_token: ['رمز الجهاز غير صالح.', 'Device token is not valid.'],
-  user_required: ['اختر مستخدماً.', 'Select a user.'],
 };
 function errText(e) {
   const k = (e && e.code) || '';

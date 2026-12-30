@@ -268,7 +268,7 @@ function commStaffView(c) {
   const staff = S.ui.commStaff || [];
   const rows = staff.map((s) => `<div class="card" style="display:flex;flex-direction:column;gap:6px">
     <div class="row wrap" style="justify-content:space-between"><b>${esc(s.name)}</b><span class="pill info">${esc(s.role)}${s.dept ? ' · ' + esc(s.dept) : ''}</span></div>
-    <div class="muted" style="font-size:12px">${esc(s.email)}${s.phone ? ' · ' + esc(s.phone) : ''} · ${fmtDT(s.created_at)}</div>
+    <div class="muted" style="font-size:12px">${esc(s.email)} · ${fmtDT(s.created_at)}</div>
     ${s.role !== 'owner' ? `<button class="btn sm danger" data-act="commDeleteStaff" data-id="${esc(s.id)}">${icon('trash', 14)} ${L('حذف', 'Delete')}</button>` : ''}
   </div>`).join('');
   const form = (S.admin && S.admin.role === 'owner') ? `<form class="card" data-form="commStaff" style="display:flex;flex-direction:column;gap:10px;margin-top:12px">
@@ -276,7 +276,6 @@ function commStaffView(c) {
     <div class="input-group">
       <label class="field"><span>${L('الاسم', 'Name')}</span><input class="input" data-form-field="csfName" value="${esc(S.form.csfName || '')}"></label>
       <label class="field"><span>${L('البريد', 'Email')}</span><input class="input" data-form-field="csfEmail" value="${esc(S.form.csfEmail || '')}"></label>
-      <label class="field"><span>${L('الهاتف (اختياري)', 'Phone (optional)')}</span><input class="input" dir="ltr" data-form-field="csfPhone" value="${esc(S.form.csfPhone || '')}"></label>
       <label class="field"><span>${L('كلمة المرور', 'Password')}</span><input class="input" type="password" data-form-field="csfPassword" value="${esc(S.form.csfPassword || '')}"></label>
     </div>
     <div class="input-group">

@@ -16,8 +16,7 @@ function authView() {
   if (setup) {
     formHtml = `<form class="auth-form" data-form="setup" novalidate>
       <label class="field"><span>${L('الاسم', 'Your name')}</span><input class="input" name="name" data-form-field="name" value="${esc(f.name || '')}" placeholder="${L('اسم المالك', 'Owner name')}" autocomplete="name"></label>
-      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="email"></label>
-      <label class="field"><span>${L('رقم الهاتف', 'Phone number')}</span><input class="input" type="tel" dir="ltr" style="text-align:start" name="phone" data-form-field="phone" value="${esc(f.phone || '')}" placeholder="09X XXX XXXX" autocomplete="tel"></label>
+      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="username"></label>
       <label class="field"><span>${L('كلمة المرور', 'Password')}</span><input class="input" type="password" name="password" data-form-field="password" placeholder="${L('8 أحرف على الأقل', 'At least 8 characters')}" autocomplete="new-password"></label>
       <label class="field"><span>${L('تأكيد كلمة المرور', 'Confirm password')}</span><input class="input" type="password" name="password2" data-form-field="password2" placeholder="••••••••" autocomplete="new-password"></label>
       <label class="switch" style="margin-top:-2px"><input type="checkbox" data-form-field="demo" ${f.demo !== false ? 'checked' : ''}> ${L('تحميل بيانات تجريبية للاستعراض', 'Load demo data for evaluation')}</label>
@@ -27,7 +26,7 @@ function authView() {
     <p class="auth-note">${icon('lock', 14)} ${L('هذا هو الحساب الوحيد الذي يمكنه الدخول. احفظ كلمة المرور في مكان آمن.', 'This is the only account that can sign in. Keep the password safe.')}</p>`;
   } else {
     formHtml = `<form class="auth-form" data-form="login" novalidate>
-      <label class="field"><span>${L('رقم الهاتف أو البريد الإلكتروني', 'Phone number or email')}</span><input class="input" type="text" dir="ltr" style="text-align:start" name="ident" data-form-field="ident" value="${esc(f.ident || '')}" placeholder="${L('أدخل رقم الهاتف أو البريد الإلكتروني', 'Enter phone number or email')}" autocomplete="username"></label>
+      <label class="field"><span>${L('البريد الإلكتروني', 'Email address')}</span><input class="input" type="email" dir="ltr" style="text-align:start" name="email" data-form-field="email" value="${esc(f.email || '')}" placeholder="owner@haoma.ly" autocomplete="username"></label>
       <label class="field"><span>${L('كلمة المرور', 'Password')}</span><input class="input" type="password" name="password" data-form-field="password" placeholder="••••••••" autocomplete="current-password"></label>
       ${errBox}
       <button class="btn primary lg" type="submit" ${S.busy ? 'disabled' : ''}>${icon('lock', 18)} ${L('تسجيل الدخول', 'Sign in')}</button>
@@ -71,11 +70,7 @@ function pageMeta() {
   if (r.page === 'orders') return r.sub ? [L(`الطلب #${r.sub}`, `Order #${r.sub}`), L('تفاصيل الطلب وتوثيق التسليم', 'Order details and delivery record')] : [L('الطلبات', 'Orders'), L('كل الطلبات والحالات والمدفوعات', 'All orders, statuses and payments')];
   if (r.page === 'payments') return [L('المدفوعات', 'Payments'), L('الإيصالات والاسترداد', 'Receipts and refunds')];
   if (r.page === 'paycenter') return [L('مركز الدفع', 'Payment center'), L('طرق الدفع وإعداداتها', 'Payment methods and settings')];
-  if (r.page === 'livemap') return [L('الخريطة الحية', 'Live map'), L('مراقبة المندوبين والمنشآت والطلبات', 'Track drivers, businesses and orders live')];
-  if (r.page === 'dispatch') return [L('مركز الإرسال', 'Dispatch center'), L('الخريطة، طابور الطلبات، إسناد المناديب، والاستثناءات', 'Map, order queue, courier assignment and exceptions')];
-  if (r.page === 'performance') return [L('أداء المناديب', 'Courier performance'), L('الإنتاجية والالتزام بالوقت والمستحقات', 'Productivity, on-time rate and earnings')];
-  if (r.page === 'settlements') return [L('التسويات المالية', 'Financial settlements'), L('مستحقات المتاجر والمناديب وصافي المنصة', 'Merchant and courier payouts and platform net')];
-  if (r.page === 'merchants') return [L('عمليات المتاجر', 'Merchant operations'), L('الحالة وسرعة القبول والتجهيز والإلغاءات', 'Status, acceptance and preparation speed, cancellations')];
+  if (r.page === 'livemap') return [L('HEETLAK LIVE', 'HEETLAK LIVE'), L('مركز العمليات الجغرافي والقيادة في الوقت الفعلي', 'Real-time operations & geolocation command center')];
   if (r.page === 'trust') {
     const map = {
       overview: ['ملخص الثقة', 'Trust overview'], flags: ['الموقع والتوقيت', 'Location & time'], reports: ['البلاغات', 'Reports'],
@@ -86,8 +81,7 @@ function pageMeta() {
     return [L(m[0], m[1]), 'HEETLAK TRUST'];
   }
   if (r.page === 'reviews') return [L('مراجعة المحتوى', 'Content review'), L('الأيقونات والأغلفة والوصفات', 'Icons, covers and prescriptions')];
-  if (r.page === 'businesses') return [L('الأنشطة', 'Businesses'), L('المتاجر والمطاعم والصيدليات والعمل المنزلي', 'Stores, restaurants, pharmacies and home businesses')];
-  if (r.page === 'products') return [L('المنتجات', 'Products'), L('إضافة وتعديل منتجات المتاجر والأسعار والمخزون', 'Add, edit, price and stock products')];
+  if (r.page === 'businesses') return [L('إدارة الأنشطة التجارية', 'Business management'), L('المتاجر والأعمال المنزلية والمتسوق الذكي وطلبات الانضمام', 'Stores, home businesses, Smart Shopper and join requests')];
   if (r.page === 'users') return [L('المستخدمون والأدوار', 'Users & roles'), L('الحسابات وصلاحياتها', 'Accounts and permissions')];
   if (r.page === 'settings') return [L('الإعدادات', 'Settings'), L('العمولات والتوصيل وHEETLAK TRUST', 'Commission, delivery and HEETLAK TRUST')];
   if (r.page === 'campaigns') return [L('الحملات', 'Campaigns'), L('صورة Header الشاشة الرئيسية', 'Home header image')];
@@ -102,14 +96,9 @@ function pageBody() {
   if (r.page === 'payments') return pagePayments();
   if (r.page === 'paycenter') return pagePaymentCenter();
   if (r.page === 'livemap') return pageLiveMap();
-  if (r.page === 'dispatch') return pageDispatch();
-  if (r.page === 'performance') return pagePerformance();
-  if (r.page === 'settlements') return pageSettlements();
-  if (r.page === 'merchants') return pageMerchants();
   if (r.page === 'trust') return pageTrust(r.sub || 'overview', r.id);
   if (r.page === 'reviews') return pageReviews();
   if (r.page === 'businesses') return pageBusinesses();
-  if (r.page === 'products') return pageProducts();
   if (r.page === 'users') return pageUsers();
   if (r.page === 'settings') return pageSettings();
   if (r.page === 'campaigns') return pageCampaigns();
@@ -128,14 +117,10 @@ function shell() {
     {
       label: L('العمليات', 'Operations'),
       items: [
-        { key: 'dispatch', hash: '#/dispatch', ic: 'pin', label: L('مركز الإرسال', 'Dispatch center') },
         { key: 'orders', hash: '#/orders', ic: 'receipt', label: L('الطلبات', 'Orders'), badge: stats.active, bcls: '' },
-        { key: 'performance', hash: '#/performance', ic: 'bike', label: L('أداء المناديب', 'Courier performance') },
-        { key: 'settlements', hash: '#/settlements', ic: 'card', label: L('التسويات المالية', 'Financial settlements') },
-        { key: 'merchants', hash: '#/merchants', ic: 'store', label: L('عمليات المتاجر', 'Merchant operations') },
         { key: 'payments', hash: '#/payments', ic: 'card', label: L('المدفوعات', 'Payments') },
         { key: 'paycenter', hash: '#/paycenter', ic: 'card', label: L('مركز الدفع', 'Payment center') },
-        { key: 'livemap', hash: '#/livemap', ic: 'pin', label: L('الخريطة الحية', 'Live map') },
+        { key: 'livemap', hash: '#/livemap', ic: 'pin', label: L('HEETLAK LIVE', 'HEETLAK LIVE') },
       ],
     },
     {
@@ -153,8 +138,7 @@ function shell() {
       label: L('الإدارة', 'Management'),
       items: [
         { key: 'reviews', hash: '#/reviews', ic: 'image', label: L('مراجعة المحتوى', 'Content review'), badge: stats.pendingReviews, bcls: 'warn' },
-        { key: 'businesses', hash: '#/businesses', ic: 'store', label: L('الأنشطة', 'Businesses') },
-        { key: 'products', hash: '#/products', ic: 'bag', label: L('المنتجات', 'Products') },
+        { key: 'businesses', hash: '#/businesses', ic: 'store', label: L('إدارة الأنشطة', 'Business management') },
         { key: 'users', hash: '#/users', ic: 'users', label: L('المستخدمون', 'Users') },
         { key: 'settings', hash: '#/settings', ic: 'gear', label: L('الإعدادات', 'Settings') },
         { key: 'campaigns', hash: '#/campaigns', ic: 'image', label: L('الحملات', 'Campaigns') },
