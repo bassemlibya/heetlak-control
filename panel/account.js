@@ -146,13 +146,23 @@ async function stats(env, userId) {
   return { total: Number(o && o.total) || 0, completed: Number(o && o.completed) || 0, cancelled: Number(o && o.cancelled) || 0, active: Number(o && o.active) || 0, reviews: Number(r && r.n) || 0 };
 }
 
+function publicOrder(o) {
+  if (!o) return o;
+  const c = Object.assign({}, o);
+  delete c.delivery_otp_attempts;
+  delete c.delivery_otp_locked_until;
+  if (c.status === 'out_for_delivery' && c.delivery_otp && !c.delivery_otp_verified) c.delivery_otp = String(c.delivery_otp);
+  else delete c.delivery_otp;
+  return c;
+}
+
 async function orderFull(env, userId, id) {
   const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ? AND user_id = ?').bind(id, userId).first();
   if (!o) return null;
   const items = await env.DB.prepare('SELECT id, name_ar, name_en, qty, unit_price FROM customer_order_items WHERE order_id = ? ORDER BY rowid').bind(id).all();
   const events = await env.DB.prepare('SELECT status, note, ts FROM customer_order_events WHERE order_id = ? ORDER BY ts ASC').bind(id).all();
   const reviewed = await env.DB.prepare('SELECT id, target_type, rating, comment, status, created_at FROM customer_reviews WHERE user_id = ? AND order_id = ?').bind(userId, id).all();
-  return { order: o, items: items.results || [], events: events.results || [], reviews: reviewed.results || [] };
+  return { order: publicOrder(o), items: items.results || [], events: events.results || [], reviews: reviewed.results || [] };
 }
 
 async function walletBalance(env, userId) {
@@ -291,7 +301,8 @@ export async function handleAccountApi(request, env, url, path, method) {
     const w = where.join(' AND ');
     const tot = await env.DB.prepare('SELECT COUNT(*) AS n FROM customer_orders WHERE ' + w).bind(...binds).first();
     const rows = await env.DB.prepare('SELECT * FROM customer_orders WHERE ' + w + ' ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?').bind(...binds, limit, (page - 1) * limit).all();
-    return ok({ orders: rows.results || [], total: Number(tot && tot.n) || 0, page, limit });
+    const list = (rows.results || []).map((o) => { const c = publicOrder(o); delete c.delivery_otp; return c; });
+    return ok({ orders: list, total: Number(tot && tot.n) || 0, page, limit });
   }
   if (method === 'POST' && path === '/api/account/orders') {
     const parsed = await readBody(request);

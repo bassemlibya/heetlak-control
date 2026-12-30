@@ -94,6 +94,11 @@ export async function ensureCommerceSchema(env) {
     'ALTER TABLE customer_order_items ADD COLUMN note TEXT',
     'ALTER TABLE businesses ADD COLUMN lat REAL',
     'ALTER TABLE businesses ADD COLUMN lng REAL',
+    'ALTER TABLE businesses ADD COLUMN address TEXT',
+    'ALTER TABLE businesses ADD COLUMN hours TEXT',
+    'ALTER TABLE businesses ADD COLUMN maps_url TEXT',
+    'ALTER TABLE businesses ADD COLUMN facebook_url TEXT',
+    'ALTER TABLE businesses ADD COLUMN logo_url TEXT',
     'ALTER TABLE customer_orders ADD COLUMN delivery_lat REAL',
     'ALTER TABLE customer_orders ADD COLUMN delivery_lng REAL',
     'ALTER TABLE customer_orders ADD COLUMN group_id TEXT',
@@ -101,8 +106,11 @@ export async function ensureCommerceSchema(env) {
     'ALTER TABLE products ADD COLUMN low_stock_threshold INTEGER NOT NULL DEFAULT 5',
     'ALTER TABLE customer_orders ADD COLUMN delivery_otp TEXT',
     'ALTER TABLE customer_orders ADD COLUMN delivery_otp_verified INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_otp_attempts INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE customer_orders ADD COLUMN delivery_otp_locked_until INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE notifications ADD COLUMN event_id TEXT',
     'ALTER TABLE notifications ADD COLUMN priority INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE driver_locations ADD COLUMN available INTEGER NOT NULL DEFAULT 1',
   ];
   for (const sql of alters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
   // Seed default app settings once (idempotent).
@@ -113,6 +121,7 @@ export async function ensureCommerceSchema(env) {
         ['service_fee', 1000],
         ['commission_pct', 10],
         ['courier_share_pct', 80],
+        ['delivery_otp_required', 0],
         ['payment_methods', ['cash', 'bank', 'wal']],
         ['cities', { tri: { ar: 'طرابلس', en: 'Tripoli', on: 1, base: 3000, km: 700 }, ben: { ar: 'بنغازي', en: 'Benghazi', on: 1, base: 3500, km: 800 }, mis: { ar: 'مصراتة', en: 'Misrata', on: 1, base: 3000, km: 700 }, zaw: { ar: 'الزاوية', en: 'Zawiya', on: 1, base: 3000, km: 700 }, sab: { ar: 'سبها', en: 'Sabha', on: 1, base: 4000, km: 900 } }],
       ];
@@ -149,6 +158,22 @@ export async function ensureCommerceSchema(env) {
       accuracy REAL, status TEXT NOT NULL DEFAULT 'available', updated_at INTEGER NOT NULL)`),
   ]);
   await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS settlements (
+      id TEXT PRIMARY KEY, type TEXT NOT NULL, ref_type TEXT, ref_id TEXT,
+      driver_user_id TEXT, business_id TEXT, amount INTEGER NOT NULL DEFAULT 0,
+      commission INTEGER NOT NULL DEFAULT 0, courier_share INTEGER NOT NULL DEFAULT 0,
+      platform_fee INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, settled_at INTEGER)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_settlements_driver ON settlements(driver_user_id, status)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_settlements_status ON settlements(status, created_at)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS dispatch_exceptions (
+      id TEXT PRIMARY KEY, type TEXT NOT NULL, order_id TEXT, driver_user_id TEXT,
+      business_id TEXT, severity TEXT NOT NULL DEFAULT 'medium', status TEXT NOT NULL DEFAULT 'open',
+      detail TEXT, created_at INTEGER NOT NULL, resolved_at INTEGER, resolved_by TEXT)`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_dispatch_exc_status ON dispatch_exceptions(status, created_at)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_dispatch_exc_order ON dispatch_exceptions(order_id)'),
+  ]);
+  await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS push_subscriptions (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, endpoint TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
       user_agent TEXT, role TEXT, created_at INTEGER NOT NULL, last_used INTEGER, revoked_at INTEGER)`),
@@ -174,6 +199,7 @@ export async function ensureCommerceSchema(env) {
     service_fee: 1000,
     commission_pct: 10,
     courier_share_pct: 80,
+    delivery_otp_required: 0,
     payment_methods: ['cash', 'bank', 'wallet'],
     cities: {
       tri: { ar: 'طرابلس', en: 'Tripoli', on: 1, base: 3000, km: 700 },
@@ -238,6 +264,8 @@ async function catalog(env) {
     id: b.id, business_id: b.id, type: b.type, name_ar: b.name_ar, name_en: b.name_en || b.name_ar,
     city: b.city || '', eta: b.eta || '30–45', icon: b.icon || 'store', is_open: b.is_open ? 1 : 0,
     delivery_fee: b.delivery_fee || 0, rating: b.rating || 0, phone: b.phone || '',
+    address: b.address || '', hours: b.hours || '', maps_url: b.maps_url || '', facebook_url: b.facebook_url || '', logo_url: b.logo_url || '',
+    lat: b.lat, lng: b.lng,
     products: byBiz[b.id] || [],
   }));
 }
@@ -396,7 +424,8 @@ export async function adminOrderAction(env, admin, id, action, p) {
   if (o.status === 'delivered' || o.status === 'cancelled') return { error: 'order_locked' };
   if (action === 'otp') {
     const otp = String(Math.floor(100000 + Math.random() * 900000));
-    await env.DB.prepare('UPDATE customer_orders SET delivery_otp = ?, updated_at = ? WHERE id = ?').bind(otp, ts, id).run();
+    const ots = now();
+    await env.DB.prepare('UPDATE customer_orders SET delivery_otp = ?, delivery_otp_verified = 0, delivery_otp_attempts = 0, delivery_otp_locked_until = 0, updated_at = ? WHERE id = ?').bind(otp, ots, id).run();
     await addEvent(env, id, o.status, 'delivery_otp_generated');
     return { ok: true, otp };
   }
@@ -404,11 +433,17 @@ export async function adminOrderAction(env, admin, id, action, p) {
   if (!next) return { error: 'invalid_transition' };
   if ((action === 'reject' || action === 'cancel') && str(p && p.reason, 200).length < 2) return { error: 'reason_required' };
   if (action === 'deliver' && !o.driver_user_id) return { error: 'driver_required' };
-  if (action === 'deliver' && o.delivery_otp && !o.delivery_otp_verified) {
-    const got = str(p && p.otp, 12);
-    if (!got || got !== o.delivery_otp) return { error: 'bad_otp' };
-  }
   const ts = now();
+  if (action === 'deliver' && o.delivery_otp && !o.delivery_otp_verified) {
+    if (o.delivery_otp_locked_until && o.delivery_otp_locked_until > ts) return { error: 'otp_locked' };
+    const got = str(p && p.otp, 12);
+    if (!got || got !== String(o.delivery_otp)) {
+      const attempts = (Number(o.delivery_otp_attempts) || 0) + 1;
+      const lockedUntil = attempts >= 5 ? ts + 10 * 60 * 1000 : 0;
+      await env.DB.prepare('UPDATE customer_orders SET delivery_otp_attempts = ?, delivery_otp_locked_until = ?, updated_at = ? WHERE id = ?').bind(attempts, lockedUntil, ts, id).run();
+      return { error: lockedUntil ? 'otp_locked' : 'bad_otp' };
+    }
+  }
   const reason = str(p && p.reason, 200);
   let payStatus = o.payment_status;
   if (next === 'cancelled' && o.payment_status === 'paid') {
@@ -423,14 +458,24 @@ export async function adminOrderAction(env, admin, id, action, p) {
     commission = Math.round((o.subtotal * (Number(s.commission_pct) || 0)) / 100);
     courierShare = Math.round((o.delivery_fee * (Number(s.courier_share_pct) || 0)) / 100);
   }
-  const otpVerified = next === 'delivered' ? 1 : (o.delivery_otp_verified || 0);
-  await env.DB.prepare('UPDATE customer_orders SET status = ?, payment_status = ?, rejection_reason = ?, commission = ?, courier_share = ?, cancelled_at = ?, cancel_reason = ?, delivery_otp_verified = ?, updated_at = ? WHERE id = ?')
-    .bind(next, payStatus, next === 'cancelled' ? reason : o.rejection_reason, commission, courierShare, next === 'cancelled' ? ts : o.cancelled_at, next === 'cancelled' ? (reason || 'admin_cancelled') : o.cancel_reason, otpVerified, ts, id).run();
+  let autoOtp = null;
+  if (next === 'out_for_delivery') {
+    const sOtp = await getSettings(env);
+    if (Number(sOtp.delivery_otp_required) === 1 && (!o.delivery_otp || o.delivery_otp_verified)) {
+      autoOtp = String(Math.floor(100000 + Math.random() * 900000));
+    }
+  }
+  const otpVerified = next === 'delivered' ? 1 : (autoOtp ? 0 : (o.delivery_otp_verified || 0));
+  await env.DB.prepare('UPDATE customer_orders SET status = ?, payment_status = ?, rejection_reason = ?, commission = ?, courier_share = ?, cancelled_at = ?, cancel_reason = ?, delivery_otp = ?, delivery_otp_verified = ?, delivery_otp_attempts = ?, delivery_otp_locked_until = ?, updated_at = ? WHERE id = ?')
+    .bind(next, payStatus, next === 'cancelled' ? reason : o.rejection_reason, commission, courierShare, next === 'cancelled' ? ts : o.cancelled_at, next === 'cancelled' ? (reason || 'admin_cancelled') : o.cancel_reason, autoOtp || o.delivery_otp, otpVerified, autoOtp ? 0 : (o.delivery_otp_attempts || 0), autoOtp ? 0 : (o.delivery_otp_locked_until || 0), ts, id).run();
   await addEvent(env, id, next, action + (reason ? ': ' + reason : ''));
+  if (autoOtp) await addEvent(env, id, next, 'delivery_otp_generated');
   await ID.identityAudit(env, 'admin', admin.email, 'order_' + action, 'order', id, o.status, next, 'commerce');
   const lab = ACT_LABEL[action] || [action, action];
-  const bodyAr = `طلبك #${id}: ${lab[0]}${reason ? ' — ' + reason : ''}.`;
-  const bodyEn = `Your order #${id}: ${lab[1]}${reason ? ' — ' + reason : ''}.`;
+  const otpAr = autoOtp ? ` رمز التسليم: ${autoOtp}.` : '';
+  const otpEn = autoOtp ? ` Delivery code: ${autoOtp}.` : '';
+  const bodyAr = `طلبك #${id}: ${lab[0]}${reason ? ' — ' + reason : ''}.${otpAr}`;
+  const bodyEn = `Your order #${id}: ${lab[1]}${reason ? ' — ' + reason : ''}.${otpEn}`;
   await notify(env, o.user_id, 'order_' + next, lab[0], lab[1], bodyAr, bodyEn, id);
   if (next === 'delivered' && o.driver_user_id) {
     await notify(env, o.driver_user_id, 'delivery_completed', 'اكتمل التسليم', 'Delivery completed', `أكملت توصيل الطلب #${id}.`, `You completed delivery of order #${id}.`, id);
@@ -508,7 +553,7 @@ export async function buildPanelState(env, admin) {
   const rrows = await env.DB.prepare("SELECT user_id, role_code FROM user_roles WHERE status = 'active'").all();
   const roleMap = {};
   for (const r of rrows.results || []) (roleMap[r.user_id] = roleMap[r.user_id] || []).push(r.role_code);
-  const CODE = { CUSTOMER: 'c', DRIVER: 'k', MERCHANT: 'm', BUSINESS_OWNER: 'm', STORE_MANAGER: 'm', EMPLOYEE: 'm', ADMIN: 'a', SYSTEM_OWNER: 'a' };
+  const CODE = { CUSTOMER: 'c', DRIVER: 'k', MERCHANT: 'm', BUSINESS_OWNER: 'm', STORE_MANAGER: 'm', EMPLOYEE: 'm', ADMIN: 'a', SYSTEM_OWNER: 'a', RESTAURANT_OWNER: 'm', PHARMACY_OWNER: 'm', SUPERMARKET_OWNER: 'm', STORE_OWNER: 'm', HOME_BUSINESS_OWNER: 'm', SUPPORT_AGENT: 'a', OPERATIONS_MANAGER: 'a', FINANCE_MANAGER: 'a', ADMINISTRATOR: 'a' };
   const accounts = (urows.results || []).map((u) => ({
     id: u.id, name: u.name, nm: u.name, phone: u.phone, haoma_id: u.haoma_id, status: u.status,
     roles: [...new Set(['c', ...(roleMap[u.id] || []).map((r) => CODE[r]).filter(Boolean)])],
@@ -576,9 +621,19 @@ export async function recordDriverLocation(env, userId, body) {
   const heading = Number.isFinite(+ (body && body.heading)) ? +body.heading : null;
   const accuracy = Number.isFinite(+ (body && body.accuracy)) ? +body.accuracy : null;
   const status = typeof (body && body.status) === 'string' ? String(body.status).slice(0,40) : 'available';
+  const vehicle = typeof (body && body.vehicle) === 'string' && ['bike', 'car', 'van', 'truck'].includes(body.vehicle) ? body.vehicle : null;
   const ts = now();
-  await env.DB.prepare('INSERT INTO driver_locations (user_id,lat,lng,speed,heading,accuracy,status,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET lat=excluded.lat,lng=excluded.lng,speed=excluded.speed,heading=excluded.heading,accuracy=excluded.accuracy,status=excluded.status,updated_at=excluded.updated_at')
-    .bind(userId, v.lat, v.lng, speed, heading, accuracy, status, ts).run();
+  await env.DB.prepare('INSERT INTO driver_locations (user_id,lat,lng,speed,heading,accuracy,status,vehicle,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET lat=excluded.lat,lng=excluded.lng,speed=excluded.speed,heading=excluded.heading,accuracy=excluded.accuracy,status=excluded.status,vehicle=COALESCE(?, driver_locations.vehicle),updated_at=excluded.updated_at')
+    .bind(userId, v.lat, v.lng, speed, heading, accuracy, status, vehicle || 'bike', ts, vehicle).run();
+  // Sampled location history for replay/audit (never store every ping; cap retention).
+  try {
+    const last = await env.DB.prepare('SELECT ts FROM location_history WHERE user_id = ? ORDER BY ts DESC LIMIT 1').bind(userId).first();
+    if (!last || ts - last.ts >= 20000) {
+      await env.DB.prepare('INSERT INTO location_history (user_id,lat,lng,speed,heading,accuracy,status,ts) VALUES (?,?,?,?,?,?,?,?)')
+        .bind(userId, v.lat, v.lng, speed, heading, accuracy, status, ts).run();
+    }
+    if (Math.random() < 0.02) await env.DB.prepare('DELETE FROM location_history WHERE ts < ?').bind(ts - 7 * 24 * 60 * 60 * 1000).run();
+  } catch (e) {}
   return { ok: true, updated_at: ts };
 }
 
@@ -680,10 +735,11 @@ export async function handleCommerceApi(request, env, url, path, method) {
   const isAdmin = path.startsWith('/api/admin/');
   const isAccountOrders = path.startsWith('/api/account/orders') || path.startsWith('/api/account/notifications') || path === '/api/account/coupon' || path.startsWith('/api/account/notification-preferences') || path.startsWith('/api/account/push') || path.startsWith('/api/account/fcm');
   const isDriverLoc = path === '/api/driver/location';
-  const isDriverOrders = path === '/api/driver/orders';
+  const isDriverOrders = path === '/api/driver/orders' || /^\/api\/driver\/orders\/[^/]+\/deliver$/.test(path);
+  const isDriverAvail = path === '/api/driver/availability';
   const isMerchantOrders = path === '/api/merchant/orders';
   const isMerchantStore = path === '/api/merchant/store';
-  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc && !isDriverOrders && !isMerchantOrders && !isMerchantStore) return null;
+  if (!isCatalog && !isAdmin && !isAccountOrders && !isDriverLoc && !isDriverOrders && !isDriverAvail && !isMerchantOrders && !isMerchantStore) return null;
 
   if (method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: Object.assign(cors(request), { 'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS', 'access-control-allow-headers': 'content-type, idempotency-key', 'access-control-max-age': '86400' }) });
@@ -719,13 +775,71 @@ export async function handleCommerceApi(request, env, url, path, method) {
   }
 
   if (isDriverOrders) {
-    if (method !== 'GET') return corsJson(request, { error: 'method_not_allowed' }, 405);
     const session = await ID.getIdentitySession(request, env);
     if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
     const roles = await ID.activeRoles(env, session.userId);
     if (!roles.includes('DRIVER')) return corsJson(request, { error: 'forbidden' }, 403);
-    const rows = await env.DB.prepare("SELECT * FROM customer_orders WHERE driver_user_id = ? ORDER BY created_at DESC LIMIT 100").bind(session.userId).all();
-    return corsJson(request, { orders: rows.results || [] });
+    const safeOrder = (o) => { const c = Object.assign({}, o); delete c.delivery_otp; delete c.delivery_otp_attempts; delete c.delivery_otp_locked_until; return c; };
+    if (method === 'GET' && path === '/api/driver/orders') {
+      const rows = await env.DB.prepare("SELECT * FROM customer_orders WHERE driver_user_id = ? ORDER BY created_at DESC LIMIT 100").bind(session.userId).all();
+      return corsJson(request, { orders: (rows.results || []).map(safeOrder) });
+    }
+    const dm = path.match(/^\/api\/driver\/orders\/([^/]+)\/deliver$/);
+    if (dm && method === 'POST') {
+      if (write && !writeOriginOk(request)) return corsJson(request, { error: 'forbidden' }, 403);
+      const id = decodeURIComponent(dm[1]);
+      const parsed = await readBody(request);
+      if (parsed.error) return corsJson(request, { error: parsed.error }, 400);
+      const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(id).first();
+      if (!o || o.driver_user_id !== session.userId) return corsJson(request, { error: 'not_found' }, 404);
+      if (o.status !== 'out_for_delivery') return corsJson(request, { error: 'invalid_transition' }, 409);
+      const ts = now();
+      if (o.delivery_otp && !o.delivery_otp_verified) {
+        if (o.delivery_otp_locked_until && o.delivery_otp_locked_until > ts) return corsJson(request, { error: 'otp_locked' }, 429);
+        const got = str(parsed.body && parsed.body.otp, 12);
+        if (!got || got !== String(o.delivery_otp)) {
+          const attempts = (Number(o.delivery_otp_attempts) || 0) + 1;
+          const lockedUntil = attempts >= 5 ? ts + 10 * 60 * 1000 : 0;
+          await env.DB.prepare('UPDATE customer_orders SET delivery_otp_attempts = ?, delivery_otp_locked_until = ?, updated_at = ? WHERE id = ?').bind(attempts, lockedUntil, ts, id).run();
+          return corsJson(request, { error: lockedUntil ? 'otp_locked' : 'bad_otp' }, lockedUntil ? 429 : 400);
+        }
+      }
+      const s = await getSettings(env);
+      const commission = Math.round((o.subtotal * (Number(s.commission_pct) || 0)) / 100);
+      const courierShare = Math.round((o.delivery_fee * (Number(s.courier_share_pct) || 0)) / 100);
+      const up = await env.DB.prepare("UPDATE customer_orders SET status = 'delivered', commission = ?, courier_share = ?, delivery_otp_verified = 1, delivery_otp_attempts = 0, delivery_otp_locked_until = 0, updated_at = ? WHERE id = ? AND driver_user_id = ? AND status = 'out_for_delivery'")
+        .bind(commission, courierShare, ts, id, session.userId).run();
+      const changes = up && up.meta ? Number(up.meta.changes || 0) : 0;
+      if (!changes) return corsJson(request, { error: 'invalid_transition' }, 409);
+      await addEvent(env, id, 'delivered', 'deliver: driver');
+      await ID.identityAudit(env, 'driver', session.userId, 'order_delivered', 'order', id, 'out_for_delivery', 'delivered', 'commerce');
+      await notify(env, o.user_id, 'order_delivered', 'تم التسليم', 'Order delivered', `تم توصيل طلبك #${id}.`, `Your order #${id} was delivered.`, id);
+      await notify(env, session.userId, 'delivery_completed', 'اكتمل التسليم', 'Delivery completed', `أكملت توصيل الطلب #${id}.`, `You completed delivery of order #${id}.`, id);
+      return corsJson(request, { ok: true, status: 'delivered', order_id: id });
+    }
+    return corsJson(request, { error: 'method_not_allowed' }, 405);
+  }
+
+  if (isDriverAvail) {
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
+    const roles = await ID.activeRoles(env, session.userId);
+    if (!roles.includes('DRIVER')) return corsJson(request, { error: 'forbidden' }, 403);
+    if (method === 'GET') {
+      const r = await env.DB.prepare('SELECT status, available, updated_at FROM driver_locations WHERE user_id = ?').bind(session.userId).first();
+      return corsJson(request, { status: (r && r.status) || 'offline', available: !!(r && r.available), updated_at: r && r.updated_at });
+    }
+    if (method !== 'POST') return corsJson(request, { error: 'method_not_allowed' }, 405);
+    if (write && !writeOriginOk(request)) return corsJson(request, { error: 'forbidden' }, 403);
+    const parsed = await readBody(request);
+    if (parsed.error) return corsJson(request, { error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const status = ['available', 'busy', 'offline'].includes(p.status) ? p.status : null;
+    if (!status) return corsJson(request, { error: 'bad_request' }, 400);
+    const avail = status === 'available' ? 1 : 0;
+    await env.DB.prepare('INSERT INTO driver_locations (user_id, lat, lng, status, available, updated_at) VALUES (?,?,0,?,?,?) ON CONFLICT(user_id) DO UPDATE SET status=excluded.status, available=excluded.available, updated_at=excluded.updated_at').bind(session.userId, 0, status, avail, now()).run();
+    await env.DB.prepare('UPDATE driver_locations SET status = ?, available = ?, updated_at = ? WHERE user_id = ?').bind(status, avail, now(), session.userId).run();
+    return corsJson(request, { ok: true, status, available: !!avail });
   }
 
   if (isMerchantOrders) {
@@ -733,7 +847,7 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const session = await ID.getIdentitySession(request, env);
     if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
     const roles = await ID.activeRoles(env, session.userId);
-    if (!roles.includes('MERCHANT') && !roles.includes('BUSINESS_OWNER') && !roles.includes('STORE_MANAGER')) return corsJson(request, { error: 'forbidden' }, 403);
+    if (!roles.includes('MERCHANT') && !roles.includes('BUSINESS_OWNER') && !roles.includes('STORE_MANAGER') && !roles.includes('RESTAURANT_OWNER') && !roles.includes('PHARMACY_OWNER') && !roles.includes('SUPERMARKET_OWNER') && !roles.includes('STORE_OWNER') && !roles.includes('HOME_BUSINESS_OWNER')) return corsJson(request, { error: 'forbidden' }, 403);
     const stores = await env.DB.prepare('SELECT id FROM businesses WHERE owner_user_id = ?').bind(session.userId).all();
     const storeIds = (stores.results || []).map((s) => s.id);
     if (!storeIds.length) return corsJson(request, { orders: [] });
@@ -747,7 +861,7 @@ export async function handleCommerceApi(request, env, url, path, method) {
     const session = await ID.getIdentitySession(request, env);
     if (!session) return corsJson(request, { error: 'unauthorized' }, 401);
     const roles = await ID.activeRoles(env, session.userId);
-    if (!roles.includes('MERCHANT') && !roles.includes('BUSINESS_OWNER') && !roles.includes('STORE_MANAGER')) return corsJson(request, { error: 'forbidden' }, 403);
+    if (!roles.includes('MERCHANT') && !roles.includes('BUSINESS_OWNER') && !roles.includes('STORE_MANAGER') && !roles.includes('RESTAURANT_OWNER') && !roles.includes('PHARMACY_OWNER') && !roles.includes('SUPERMARKET_OWNER') && !roles.includes('STORE_OWNER') && !roles.includes('HOME_BUSINESS_OWNER')) return corsJson(request, { error: 'forbidden' }, 403);
     const stores = await env.DB.prepare('SELECT * FROM businesses WHERE owner_user_id = ?').bind(session.userId).all();
     return corsJson(request, { stores: stores.results || [] });
   }
@@ -978,11 +1092,66 @@ export async function handleCommerceApi(request, env, url, path, method) {
     return ok(r);
   }
 
+  // Dispatch: auto-assign nearest available courier
+  if (method === 'POST' && path === '/api/admin/dispatch/auto-assign') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const oid = str(p.order_id, 60);
+    if (!oid) return ok({ error: 'order_id_required' }, 400);
+    const r = await autoAssignDriver(env, admin, oid);
+    if (r.error) return ok({ error: r.error }, r.error === 'not_found' ? 404 : 400);
+    return ok(r);
+  }
+  // Dispatch: unassign courier
+  if (method === 'POST' && path === '/api/admin/dispatch/unassign') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const oid = str(p.order_id, 60);
+    if (!oid) return ok({ error: 'order_id_required' }, 400);
+    const o = await env.DB.prepare('SELECT * FROM customer_orders WHERE id = ?').bind(oid).first();
+    if (!o) return ok({ error: 'not_found' }, 404);
+    await env.DB.prepare('UPDATE customer_orders SET driver_user_id = NULL, driver_name = NULL, driver_phone = NULL, updated_at = ? WHERE id = ?').bind(now(), oid).run();
+    await addEvent(env, oid, o.status, 'driver_unassigned');
+    await ID.identityAudit(env, 'admin', admin.email, 'order_driver_unassigned', 'order', oid, o.driver_user_id || null, null, 'commerce');
+    return ok({ ok: true });
+  }
+  // Dispatch: exceptions feed
+  if (method === 'GET' && path === '/api/admin/dispatch/exceptions') {
+    const r = await dispatchExceptions(env);
+    return ok(r);
+  }
+  // Dispatch: driver performance
+  if (method === 'GET' && path === '/api/admin/dispatch/performance') {
+    const days = intIn(url.searchParams.get('days') || 30, 1, 365);
+    const r = await driverPerformance(env, days || 30);
+    return ok(r);
+  }
+  // Dispatch: settlement summary
+  if (method === 'GET' && path === '/api/admin/dispatch/settlement') {
+    const r = await settlementSummary(env);
+    return ok(r);
+  }
+  // Driver availability toggle (admin)
+  if (method === 'POST' && path === '/api/admin/drivers/availability') {
+    const parsed = await readBody(request);
+    if (parsed.error) return ok({ error: parsed.error }, 400);
+    const p = parsed.body || {};
+    const did = str(p.driver_id, 80);
+    const status = ['available', 'busy', 'offline'].includes(p.status) ? p.status : null;
+    if (!did || !status) return ok({ error: 'bad_request' }, 400);
+    await env.DB.prepare('INSERT INTO driver_locations (user_id, lat, lng, status, available, updated_at) VALUES (?,?,0,?,?,?) ON CONFLICT(user_id) DO UPDATE SET status=excluded.status, available=excluded.available, updated_at=excluded.updated_at').bind(did, 0, status, status === 'available' ? 1 : 0, now()).run();
+    // ensure row exists with lat/lng 0 default; better update only status if exists
+    await env.DB.prepare('UPDATE driver_locations SET status = ?, available = ?, updated_at = ? WHERE user_id = ?').bind(status, status === 'available' ? 1 : 0, now(), did).run();
+    return ok({ ok: true });
+  }
+
   // Stores (businesses) + products
   if (method === 'GET' && path === '/api/admin/stores') {
     const rows = await env.DB.prepare('SELECT b.*, (SELECT COUNT(*) FROM products p WHERE p.business_id = b.id) AS products FROM businesses b ORDER BY b.created_at DESC LIMIT 500').all();
     const stores = rows.results || [];
-    const owners = await env.DB.prepare("SELECT ur.user_id, ur.role_code, u.name, u.phone FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_code IN ('BUSINESS_OWNER','MERCHANT','DRIVER') AND ur.status = 'active'").all();
+    const owners = await env.DB.prepare("SELECT ur.user_id, ur.role_code, u.name, u.phone FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_code IN ('BUSINESS_OWNER','MERCHANT','DRIVER','RESTAURANT_OWNER','PHARMACY_OWNER','SUPERMARKET_OWNER','STORE_OWNER','HOME_BUSINESS_OWNER') AND ur.status = 'active'").all();
     return ok({ stores, owners: owners.results || [] });
   }
   if (method === 'POST' && path === '/api/admin/stores') {
@@ -1094,6 +1263,7 @@ export async function handleCommerceApi(request, env, url, path, method) {
     if (p.service_fee !== undefined) { const v = intIn(p.service_fee, 0, 100000); if (v === null) return ok({ error: 'bad_request' }, 400); updates.service_fee = v; }
     if (p.commission_pct !== undefined) { const v = intIn(p.commission_pct, 0, 100); if (v === null) return ok({ error: 'bad_request' }, 400); updates.commission_pct = v; }
     if (p.courier_share_pct !== undefined) { const v = intIn(p.courier_share_pct, 0, 100); if (v === null) return ok({ error: 'bad_request' }, 400); updates.courier_share_pct = v; }
+    if (p.delivery_otp_required !== undefined) { updates.delivery_otp_required = p.delivery_otp_required ? 1 : 0; }
     if (p.payment_methods !== undefined) {
       const allowed = ['cash', 'bank', 'wal'];
       if (!Array.isArray(p.payment_methods) || p.payment_methods.some((x) => !allowed.includes(x))) return ok({ error: 'bad_request' }, 400);
@@ -1204,6 +1374,62 @@ export async function opsAlerts(env) {
   const unassigned = await env.DB.prepare("SELECT id, store_name, status, created_at FROM customer_orders WHERE status IN ('pending','confirmed') AND driver_user_id IS NULL ORDER BY created_at ASC LIMIT 50").all();
   const unresponsive = await env.DB.prepare("SELECT dl.user_id, dl.updated_at, co.id AS order_id FROM driver_locations dl JOIN customer_orders co ON co.driver_user_id = dl.user_id WHERE co.status = 'out_for_delivery' AND dl.updated_at < ?").bind(nowMs - STALE).all();
   return { late_orders: late.results || [], unassigned_orders: unassigned.results || [], unresponsive_drivers: unresponsive.results || [], generated_at: nowMs };
+}
+
+export async function dispatchExceptions(env) {
+  const nowMs = now();
+  const STALE = 5 * 60 * 1000;
+  const LATE = 30 * 60 * 1000;
+  const out = [];
+  // late orders
+  const late = await env.DB.prepare("SELECT id, store_name, status, created_at, driver_user_id FROM customer_orders WHERE status NOT IN ('delivered','cancelled') AND created_at < ? ORDER BY created_at ASC LIMIT 50").bind(nowMs - LATE).all();
+  for (const o of (late.results || [])) out.push({ type: 'late_order', severity: 'high', order_id: o.id, store_name: o.store_name, status: o.status, created_at: o.created_at, detail: 'Order open longer than 30 min' });
+  // unassigned active orders
+  const unassigned = await env.DB.prepare("SELECT id, store_name, status, created_at FROM customer_orders WHERE status IN ('pending','confirmed') AND driver_user_id IS NULL ORDER BY created_at ASC LIMIT 50").all();
+  for (const o of (unassigned.results || [])) out.push({ type: 'unassigned', severity: 'medium', order_id: o.id, store_name: o.store_name, status: o.status, created_at: o.created_at, detail: 'No courier assigned' });
+  // unresponsive drivers
+  const unresp = await env.DB.prepare("SELECT dl.user_id, dl.updated_at, co.id AS order_id FROM driver_locations dl JOIN customer_orders co ON co.driver_user_id = dl.user_id WHERE co.status = 'out_for_delivery' AND dl.updated_at < ?").bind(nowMs - STALE).all();
+  for (const r of (unresp.results || [])) out.push({ type: 'unresponsive_driver', severity: 'high', order_id: r.order_id, driver_user_id: r.user_id, created_at: r.updated_at, detail: 'Courier location stale > 5 min' });
+  // DB exceptions table
+  const dbx = await env.DB.prepare("SELECT * FROM dispatch_exceptions WHERE status = 'open' ORDER BY created_at DESC LIMIT 100").all();
+  for (const x of (dbx.results || [])) out.push({ type: x.type, severity: x.severity, order_id: x.order_id, driver_user_id: x.driver_user_id, business_id: x.business_id, detail: x.detail, created_at: x.created_at, id: x.id });
+  out.sort((a, b) => b.created_at - a.created_at);
+  return { exceptions: out, generated_at: nowMs };
+}
+
+export async function driverPerformance(env, windowDays = 30) {
+  const since = now() - windowDays * 24 * 60 * 60 * 1000;
+  const rows = await env.DB.prepare("SELECT driver_user_id, COUNT(*) AS delivered, AVG(updated_at - created_at) AS avg_cycle_ms FROM customer_orders WHERE status = 'delivered' AND driver_user_id IS NOT NULL AND created_at >= ? GROUP BY driver_user_id").bind(since).all();
+  const users = await env.DB.prepare("SELECT u.id, u.name, u.phone FROM users u JOIN user_roles r ON r.user_id = u.id WHERE r.role_code = 'DRIVER' AND r.status = 'active' AND u.status = 'active'").all();
+  const byId = {};
+  for (const r of (rows.results || [])) byId[r.driver_user_id] = r;
+  const list = (users.results || []).map((u) => {
+    const r = byId[u.id] || {};
+    return { id: u.id, name: u.name, phone: u.phone, delivered: Number(r.delivered || 0), avg_cycle_min: r.avg_cycle_ms ? Math.round(Number(r.avg_cycle_ms) / 60000) : null };
+  });
+  list.sort((a, b) => b.delivered - a.delivered);
+  return { drivers: list, window_days: windowDays, generated_at: now() };
+}
+
+export async function settlementSummary(env) {
+  // Per-driver and totals for delivered orders in the last 30 days.
+  const since = now() - 30 * 24 * 60 * 60 * 1000;
+  const drvRows = await env.DB.prepare("SELECT driver_user_id, COUNT(*) AS delivered_orders, COALESCE(SUM(total),0) AS gross, COALESCE(SUM(commission),0) AS commission, COALESCE(SUM(courier_share),0) AS courier_share FROM customer_orders WHERE status = 'delivered' AND driver_user_id IS NOT NULL AND created_at >= ? GROUP BY driver_user_id").bind(since).all();
+  const totals = await env.DB.prepare("SELECT COUNT(*) AS delivered_orders, COALESCE(SUM(total),0) AS gross, COALESCE(SUM(commission),0) AS commission, COALESCE(SUM(courier_share),0) AS courier_share FROM customer_orders WHERE status='delivered' AND created_at >= ?").bind(since).first();
+  return {
+    window_days: 30,
+    totals: { delivered_orders: Number(totals && totals.delivered_orders || 0), gross: Number(totals && totals.gross || 0), commission: Number(totals && totals.commission || 0), courier_share: Number(totals && totals.courier_share || 0), platform_fee: Number((totals && totals.commission || 0)) },
+    by_driver: (drvRows.results || []).map((r) => ({ driver_user_id: r.driver_user_id, delivered_orders: Number(r.delivered_orders || 0), gross: Number(r.gross || 0), commission: Number(r.commission || 0), courier_share: Number(r.courier_share || 0) })),
+    generated_at: now(),
+  };
+}
+
+export async function autoAssignDriver(env, admin, orderId) {
+  const sug = await suggestDriver(env, orderId);
+  if (sug.error) return sug;
+  const cands = sug.candidates || [];
+  if (!cands.length) return { error: 'no_available_driver' };
+  return await adminAssignDriver(env, admin, orderId, cands[0].user_id);
 }
 
 export default { ensureCommerceSchema };

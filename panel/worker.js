@@ -2,6 +2,11 @@ import { COMM_ACTIONS, ensureComm, publicVersion, publicNotifications } from './
 import * as ID from './identity.js';
 import * as AC from './account.js';
 import * as CO from './commerce.js';
+import * as BU from './business.js';
+import * as LO from './liveops.js';
+import * as SM from './smart.js';
+import * as ME from './merchant.js';
+import * as APPCHECK from './appcheck.js';
 
 /* HEETLAK CONTROL — standalone admin web app (Cloudflare Worker + D1).
  * Serves the panel SPA (env.ASSETS) and a JSON API under /api/.
@@ -194,6 +199,9 @@ async function ensureSchema(env) {
   try { await ID.ensureIdentitySchema(env); } catch (e) { console.error('identity schema err', e && e.message); }
   try { await AC.ensureAccountSchema(env); } catch (e) { console.error('account schema err', e && e.message); }
   try { await CO.ensureCommerceSchema(env); } catch (e) { console.error('commerce schema err', e && e.message); }
+  try { await LO.ensureLiveSchema(env); } catch (e) { console.error('live schema err', e && e.message); }
+  try { await BU.ensureBusinessSchema(env); } catch (e) { console.error('business schema err', e && e.message); }
+  try { await SM.ensureSmartSchema(env); } catch (e) { console.error('smart schema err', e && e.message); }
   schemaReady = true;
 }
 async function countAdmins(env) {
@@ -428,8 +436,51 @@ async function handleApi(request, env) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '');
   const method = request.method.toUpperCase();
+  // Optional App Check verification (opt-in via env.APP_CHECK_ENFORCE='1').
+  try {
+    const ac = await APPCHECK.verifyAppCheck(request, env);
+    if (ac && ac.enforced && !ac.ok) {
+      return json({ error: 'app_check_failed', detail: ac.error }, 401);
+    }
+  } catch (e) {}
   await ensureSchema(env);
 
+
+  // HEETLAK LIVE command center API (live state, alerts, zones, history, smart dispatch).
+  try {
+    const liveRes = await LO.handleLiveOpsApi(request, env, url, path, method);
+    if (liveRes) return liveRes;
+  } catch (e) {
+    console.error('live ops api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
+
+  // Smart Shopper customer/driver API (exclusive driver pool, privacy).
+  try {
+    const smartRes = await SM.handleSmartApi(request, env, url, path, method);
+    if (smartRes) return smartRes;
+  } catch (e) {
+    console.error('smart api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
+
+  // Merchant operations API (server-enforced RBAC + order workflow).
+  try {
+    const merRes = await ME.handleMerchantApi(request, env, url, path, method);
+    if (merRes) return merRes;
+  } catch (e) {
+    console.error('merchant api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
+
+  // Unified business management (stores, home businesses, onboarding, Smart Shopper).
+  try {
+    const bizRes = await BU.handleBusinessApi(request, env, url, path, method);
+    if (bizRes) return bizRes;
+  } catch (e) {
+    console.error('business api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
 
   // Commerce core: catalog, server-priced orders, notifications, admin orders/stores/products/drivers.
   try {
@@ -649,9 +700,10 @@ async function handleApi(request, env) {
     const parsed = await readBody(request);
     if (parsed.error) return json({ error: parsed.error }, parsed.error === 'too_large' ? 413 : 400);
     const p = parsed.body || {};
-    const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    const phone = (typeof p.phone === 'string' && p.phone.trim()) ? p.phone.trim() : (typeof p.email === 'string' ? p.email.trim() : (typeof p.identifier === 'string' ? p.identifier.trim() : ''));
     const password = typeof p.password === 'string' ? p.password : '';
-    const tkey = 'login:' + (ID.normalizePhone ? ID.normalizePhone(phone) : phone);
+    const isEm = ID.isEmail ? ID.isEmail(phone) : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(phone);
+    const tkey = 'login:' + (isEm ? phone.toLowerCase() : (ID.normalizePhone ? ID.normalizePhone(phone) : phone));
     const tc = await ID.throttleCheck(env, tkey);
     if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     const r = await ID.login(env, phone, password);
@@ -671,13 +723,15 @@ async function handleApi(request, env) {
     if (parsed.error) return json({ error: parsed.error }, 400);
     const p = parsed.body || {};
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    const email = typeof p.email === 'string' ? p.email.trim() : '';
     const purpose = typeof p.purpose === 'string' ? p.purpose.trim() : 'registration';
-    if (!phone) return json({ error: 'bad_phone' }, 400);
-    const tc = await ID.throttleCheck(env, 'otp:' + phone + ':' + purpose);
+    const identifier = phone || email;
+    if (!identifier) return json({ error: 'bad_phone' }, 400);
+    const tc = await ID.throttleCheck(env, 'otp:' + identifier + ':' + purpose);
     if (tc && tc.error === 'locked') return json({ error: 'locked', retry: tc.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
-    const tf = await ID.throttleFail(env, 'otp:' + phone + ':' + purpose, 6, 10 * 60 * 1000);
+    const tf = await ID.throttleFail(env, 'otp:' + identifier + ':' + purpose, 6, 10 * 60 * 1000);
     if (tf.locked) return json({ error: 'locked', retry: tf.retry }, 429, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
-    const r = await ID.sendOtp(env, phone, purpose);
+    const r = await ID.sendOtp(env, identifier, purpose, email);
     return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: verify OTP
@@ -686,9 +740,11 @@ async function handleApi(request, env) {
     if (parsed.error) return json({ error: parsed.error }, 400);
     const p = parsed.body || {};
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    const email = typeof p.email === 'string' ? p.email.trim() : '';
     const code = typeof p.code === 'string' ? p.code.trim() : '';
     const purpose = typeof p.purpose === 'string' ? p.purpose.trim() : 'registration';
-    const r = await ID.verifyOtp(env, phone, code, purpose);
+    const identifier = phone || email;
+    const r = await ID.verifyOtp(env, identifier, code, purpose);
     if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
@@ -697,9 +753,9 @@ async function handleApi(request, env) {
     const parsed = await readBody(request);
     if (parsed.error) return json({ error: parsed.error }, 400);
     const p = parsed.body || {};
-    const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
-    if (!phone) return json({ error: 'bad_phone' }, 400);
-    const r = await ID.forgotPassword(env, phone);
+    const identifier = (typeof p.phone === 'string' && p.phone.trim()) ? p.phone.trim() : (typeof p.email === 'string' ? p.email.trim() : (typeof p.identifier === 'string' ? p.identifier.trim() : ''));
+    if (!identifier) return json({ error: 'bad_phone' }, 400);
+    const r = await ID.forgotPassword(env, identifier);
     return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: reset password with OTP
@@ -708,9 +764,11 @@ async function handleApi(request, env) {
     if (parsed.error) return json({ error: parsed.error }, 400);
     const p = parsed.body || {};
     const phone = typeof p.phone === 'string' ? p.phone.trim() : '';
+    const email = typeof p.email === 'string' ? p.email.trim() : '';
     const code = typeof p.code === 'string' ? p.code.trim() : '';
     const newPassword = typeof p.newPassword === 'string' ? p.newPassword : (typeof p.password === 'string' ? p.password : '');
-    const r = await ID.resetPassword(env, phone, code, newPassword);
+    const identifier = phone || email;
+    const r = await ID.resetPassword(env, identifier, code, newPassword);
     if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     return json(r, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }

@@ -12,6 +12,9 @@
 <meta name="apple-mobile-web-app-title" content="هيتلك">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="fonts.css">
+<script src="assets/firebase/firebase-app-compat.js"></script>
+<script src="assets/firebase/firebase-analytics-compat.js"></script>
+<script src="assets/firebase/firebase-messaging-compat.js"></script>
 <style>
 :root{--bg:#F5F3FA;--card:#fff;--text:#191724;--muted:#5B5670;--line:#E4E1EC;--pri:#7046C7;--tint:#ECE6FA;--acc:#4F2D9E;--ok:#13633F;--okbg:#E3F4EC;--warn:#7A4A00;--warnbg:#FFF1D6;--err:#A62A3D;--errbg:#FBE9EC;--shadow:0 2px 12px rgba(25,23,36,.08);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#191724;--card:#242134;--text:#F5F3FA;--muted:#B9B3CC;--line:#3A3550;--tint:#2E2850;--acc:#C4B0F5;--ok:#7DDBA9;--okbg:#1B3B2D;--warn:#F2C879;--warnbg:#3D3118;--err:#F29AA8;--errbg:#44212A;--shadow:none;color-scheme:dark}}
@@ -230,7 +233,7 @@ const ROLE_MAP={CUSTOMER:'c',DRIVER:'k',MERCHANT:'m',BUSINESS_OWNER:'m',STORE_MA
 const Repo={
  acct:()=>DB.accounts.find(a=>a.id===DB.me),
  name:a=>S.lang==='ar'?a.name:a.nm,
- async signIn(id){const a=DB.accounts.find(x=>x.id===id);if(!API_BASE){DB.me=id;const ops=(a&&a.roles||[]).filter(r=>r!=='c');let r='c';if(ops.length){r=(a.lastRole&&ops.includes(a.lastRole))?a.lastRole:ops[0]}S.role=r;if(a)a.lastRole=r;S.s={n:'home'};save();render();return}try{const phone=a&&a.phone;const pw=localStorage.getItem('h_pw_'+id)||'';const res=await authFetch('/api/auth/login',{method:'POST',body:JSON.stringify({phone,password:pw})});await Repo.syncMe();S.s={n:'home'};save();render()}catch(e){DB.me=id;const ops=(a&&a.roles||[]).filter(r=>r!=='c');let r='c';if(ops.length){r=(a.lastRole&&ops.includes(a.lastRole))?a.lastRole:ops[0]}S.role=r;if(a)a.lastRole=r;S.s={n:'home'};save();render()}},
+ async signIn(id){const a=DB.accounts.find(x=>x.id===id);if(!API_BASE){DB.me=id;const ops=(a&&a.roles||[]).filter(r=>r!=='c');let r='c';if(ops.length){r=(a.lastRole&&ops.includes(a.lastRole))?a.lastRole:ops[0]}S.role=r;if(a)a.lastRole=r;S.s={n:'home'};save();render();return}try{const phone=a&&a.phone;const pw=localStorage.getItem('h_pw_'+id)||'';const res=await authFetch('/api/auth/login',{method:'POST',body:JSON.stringify({phone,password:pw})});await Repo.syncMe();S.s={n:'home'};save();render();if(window.HFcm&&window.HFcm.register)window.HFcm.register()}catch(e){DB.me=id;const ops=(a&&a.roles||[]).filter(r=>r!=='c');let r='c';if(ops.length){r=(a.lastRole&&ops.includes(a.lastRole))?a.lastRole:ops[0]}S.role=r;if(a)a.lastRole=r;S.s={n:'home'};save();render()}},
  async register(name,phone){if(!API_BASE){const a={id:'u'+Date.now(),name,nm:name,phone,roles:['c'],biz:[],lastRole:'c'};DB.accounts.push(a);DB.me=a.id;S.role='c';S.s={n:'me'};save();render();return}try{await authFetch('/api/auth/register',{method:'POST',body:JSON.stringify({phone,password:localStorage.getItem('h_pw_reg')||'demo1234',name})});await Repo.syncMe();S.role='c';S.s={n:'me'};save();render()}catch(e){const a={id:'u'+Date.now(),name,nm:name,phone,roles:['c'],biz:[],lastRole:'c'};DB.accounts.push(a);DB.me=a.id;S.role='c';S.s={n:'me'};save();render()}},
   async syncMe(){if(!API_BASE)return;try{const r=await authFetch('/api/auth/me',{method:'GET'});const u=r.user||{};const apiRoles=(r.roles||[]).map(x=>x.code||x);const mapped=apiRoles.map(x=>ROLE_MAP[x]).filter(Boolean);const cached=DB.accounts.find(a=>a.id===u.id||a.phone===u.phone);const roles=mapped.length?mapped:(cached?cached.roles:['c']);const acct={id:u.id||DB.me,name:u.name||'',nm:u.name||'',phone:u.phone||'',roles:Array.from(new Set(roles)),biz:cached?cached.biz:[],lastRole:cached&&cached.lastRole?cached.lastRole:(roles.includes('c')?'c':roles[0])};const idx=DB.accounts.findIndex(a=>a.id===acct.id);if(idx>=0)DB.accounts[idx]=Object.assign(DB.accounts[idx],{name:acct.name,nm:acct.nm,phone:acct.phone,roles:acct.roles,biz:acct.biz,lastRole:acct.lastRole});else DB.accounts.push(acct);DB.me=acct.id;const ops=(acct.roles||[]).filter(x=>x!=='c');let rr='c';if(ops.length){rr=(acct.lastRole&&ops.includes(acct.lastRole))?acct.lastRole:ops[0]}S.role=rr;if(DB.accounts.find(a=>a.id===acct.id))DB.accounts.find(a=>a.id===acct.id).lastRole=rr;save()}catch(e){/* no session */}},
  toggleRole(id,r){const a=DB.accounts.find(x=>x.id===id);if(r==='c')return;a.roles=a.roles.includes(r)?a.roles.filter(x=>x!==r):[...a.roles,r]},
@@ -256,7 +259,7 @@ Object.entries(PX).forEach(([k,v])=>{if(ITEM[k]){ITEM[k].p=v.p;ITEM[k].off=v.off
 Object.keys(S.cart).forEach(k=>{if(!ITEM[k])delete S.cart[k]});
 DB.accounts.forEach(a=>{a.lastRole=a.lastRole||(a.roles&&a.roles.includes('c')?'c':(a.roles&&a.roles[0])||'c');a.biz.forEach(b=>MER[b]&&bz(b))});
 if(DB.me&&DB.me!=='u0'){const _a=DB.accounts.find(x=>x.id===DB.me);const _ops=(_a&&_a.roles||[]).filter(r=>r!=='c');if(_ops.length){const _r=(_a.lastRole&&_ops.includes(_a.lastRole))?_a.lastRole:_ops[0];S.role=_r;_a.lastRole=_r}else S.role='c'}
-if(API_BASE){Repo.syncMe().then(()=>{if(DB.me&&DB.me!=='u0'){const _a=DB.accounts.find(x=>x.id===DB.me);const _ops=(_a&&_a.roles||[]).filter(r=>r!=='c');if(_ops.length){const _r=(_a.lastRole&&_ops.includes(_a.lastRole))?_a.lastRole:_ops[0];S.role=_r;if(_a)_a.lastRole=_r}else S.role='c'}render()})}
+if(API_BASE){Repo.syncMe().then(()=>{if(DB.me&&DB.me!=='u0'){const _a=DB.accounts.find(x=>x.id===DB.me);const _ops=(_a&&_a.roles||[]).filter(r=>r!=='c');if(_ops.length){const _r=(_a.lastRole&&_ops.includes(_a.lastRole))?_a.lastRole:_ops[0];S.role=_r;if(_a)_a.lastRole=_r}else S.role='c'}render();if(window.HFcm&&window.HFcm.register)window.HFcm.register()})}
 const sv3=()=>LS('h_db3',DB),sv2o=sv2;
 Object.assign(D,{rh:['الوقت والصور','Hours & media'],ru:['المستخدمون','Users'],rq:['المراجعة','Review']});
 /* --- pricing by quantity --- */
@@ -915,6 +918,10 @@ window.heetlak={screen:()=>S.s.n,back(){
 </script>
 <script src="account-center.js" defer></script>
 <script src="live.js" defer></script>
+<script src="smart-shopper.js" defer></script>
+<script src="order-timeline.js" defer></script>
+<script src="driver-ops.js" defer></script>
+<script src="merchant-ops.js" defer></script>
 <script src="native.js" defer></script>
 <script>
 /* ===== Driver live location reporting (real backend) ===== */
@@ -939,6 +946,42 @@ window.heetlak={screen:()=>S.s.n,back(){
   X.logout=function(){ stop(); origLogout(); };
   document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden') stop(); else if(S.role==='k') start(); });
   setTimeout(()=>{ if(S.role==='k') start(); }, 4000);
+
+  // ---- Firebase (analytics + web push via FCM) ----
+  try {
+    if (typeof firebase !== 'undefined') {
+      const firebaseConfig = { apiKey: 'AIzaSyDisAx0DorG3e5IXwNp02F1XjtNMt-3Ddw', authDomain: 'heetlak.firebaseapp.com', projectId: 'heetlak', storageBucket: 'heetlak.firebasestorage.app', messagingSenderId: '347065359760', appId: '1:347065359760:web:494012233b06c841466715', measurementId: 'G-PXZD0FVC02' };
+      firebase.initializeApp(firebaseConfig);
+      try { firebase.analytics(); } catch (e) {}
+      const messaging = (typeof firebase.messaging === 'function') ? firebase.messaging() : null;
+      const VAPID_KEY = 'BPm3n2uGBEyRtVoZM3iHm_GFTlZ13Zu_YtIgCEHK7ju0emKhQ62XdEwKLq_YzUsemCu0UM7m418jG9D-LJQLdjg';
+      window.HFcm = { messaging: messaging, vapidKey: VAPID_KEY, token: null };
+      if (messaging) {
+        messaging.onMessage((payload) => {
+          try {
+            const n = (payload && payload.notification) || {};
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              try { new Notification(n.title || 'heetlak', { body: n.body || '', icon: 'icon.svg' }); } catch (e) {}
+            }
+          } catch (e) {}
+        });
+      }
+      window.HFcm.register = async function () {
+        if (!API_BASE || !messaging) return;
+        try {
+          if (typeof Notification === 'undefined') return;
+          let perm = Notification.permission;
+          if (perm === 'default') perm = await Notification.requestPermission();
+          if (perm !== 'granted') return;
+          const token = await messaging.getToken({ vapidKey: VAPID_KEY });
+          if (token) {
+            window.HFcm.token = token;
+            await authFetch('/api/account/fcm/register', { method: 'POST', body: JSON.stringify({ token: token, platform: 'web' }) });
+          }
+        } catch (e) { console.warn('fcm register err', e && (e.message || e)); }
+      };
+    }
+  } catch (e) { console.warn('firebase init err', e && (e.message || e)); }
 })();
 </script>
 </body>
