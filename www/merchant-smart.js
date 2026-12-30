@@ -61,15 +61,31 @@
         h += '<div class="muted">' + esc(o.status || '') + '</div>';
         h += '<div style="white-space:pre-wrap">' + esc(o.list_text || '') + '</div>';
         its.forEach(function (it) {
-          h += '<div class="card" style="padding:6px"><div>' + esc(it.name) + ' × ' + esc(it.qty) + ' ' + esc(it.unit || '') + '</div>' +
-            '<div class="row" style="gap:6px;margin-top:4px">' +
-            '<button class="btn sm" data-a="msReview:' + esc(o.id) + ':' + esc(it.id) + ':found">' + esc(L('موجود','Found')) + '</button>' +
-            '<button class="btn sm" data-a="msReview:' + esc(o.id) + ':' + esc(it.id) + ':not_found">' + esc(L('غير موجود','Not found')) + '</button>' +
+          var stV = (it.status === 'not_found' || it.status === 'substitute') ? it.status : 'found';
+          var priceV = (it.actual_price != null ? it.actual_price : '');
+          var qtyV = (it.actual_qty != null ? it.actual_qty : it.qty);
+          h += '<div class="card" style="padding:8px;display:flex;flex-direction:column;gap:6px">' +
+            '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:13px">' + esc(it.name) + '</b><span class="muted" style="font-size:11px">' + esc(it.qty) + ' ' + esc(it.unit || '') + '</span></div>' +
+            (it.notes ? '<div class="muted" style="font-size:11px">' + esc(it.notes) + '</div>' : '') +
+            (it.image_url ? '<img src="' + esc(it.image_url) + '" alt="" style="max-width:90px;max-height:90px;border-radius:10px;object-fit:cover">' : '') +
+            '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+              '<select class="f2" data-ms-avail="' + esc(it.id) + '" style="flex:1;min-width:100px">' +
+                '<option value="found"' + (stV === 'found' ? ' selected' : '') + '>' + esc(L('متوفر','Available')) + '</option>' +
+                '<option value="not_found"' + (stV === 'not_found' ? ' selected' : '') + '>' + esc(L('غير متوفر','Not found')) + '</option>' +
+                '<option value="substitute"' + (stV === 'substitute' ? ' selected' : '') + '>' + esc(L('بديل','Substitute')) + '</option>' +
+              '</select>' +
+              '<input class="num" type="number" min="0" step="1" data-ms-qty="' + esc(it.id) + '" value="' + esc(qtyV) + '" placeholder="' + esc(L('الكمية','Qty')) + '" style="width:66px" aria-label="qty">' +
+              '<input class="num" type="number" min="0" step="1" data-ms-price="' + esc(it.id) + '" value="' + esc(priceV) + '" placeholder="' + esc(L('السعر','Price')) + '" style="width:78px" aria-label="price">' +
+            '</div>' +
+            '<div class="row" style="gap:6px">' +
+              '<button class="btn sm" data-a="msItemSave:' + esc(o.id) + ':' + esc(it.id) + '">' + esc(L('حفظ المراجعة','Save review')) + '</button>' +
             '</div></div>';
         });
+        if (qs.length) { var q0 = qs[0]; h += '<div class="card" style="padding:8px;background:var(--tint);box-shadow:none"><b>' + esc(L('آخر عرض سعر','Latest quote')) + ' v' + esc(q0.version || 1) + '</b><div class="muted" style="font-size:12px">' + esc(L('الإجمالي','Total')) + ': ' + esc(q0.total) + ' · ' + esc(L('الحالة','Status')) + ': ' + esc(q0.status) + '</div></div>'; }
         h += '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">' +
           '<button class="btn sm p" data-a="msAct:' + esc(o.id) + '|accept">' + esc(L('قبول','Accept')) + '</button>' +
           '<button class="btn sm d" data-a="msAct:' + esc(o.id) + '|reject">' + esc(L('رفض','Reject')) + '</button>' +
+          '<button class="btn sm p" data-a="msQuote:' + esc(o.id) + '">' + esc(L('إصدار عرض السعر','Issue quote')) + '</button>' +
           '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':a4">' + esc(L('طباعة A4','Print A4')) + '</button>' +
           '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':80">' + esc(L('80mm','80mm')) + '</button>' +
           '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':88">' + esc(L('88mm','88mm')) + '</button>' +
@@ -137,6 +153,7 @@
   };
   X.msAct = function (v) {
     var parts = String(v).split('|'); var id = parts[0], action = parts[1];
+    if (action === 'accept') { var prep = prompt(L('وقت التجهيز بالدقائق','Prep time in minutes'), '30'); act(id, 'accept', { prep_time_min: prep ? Math.round(Number(prep)) : undefined }); return; }
     if (action === 'ready') { act(id, 'ready', { handover_mode: 'pickup' }); return; }
     if (action === 'confirm-handover') { var code = prompt(L('رمز الاستلام','Pickup code')); act(id, 'confirm-handover', { code: code || '' }); return; }
     if (action === 'reject') { var reason = prompt(L('سبب الرفض','Reason')); act(id, 'reject', { reason: reason || '' }); return; }
@@ -146,6 +163,31 @@
   X.msReview = function (v) {
     var parts = String(v).split(':'); var oid = parts[0], itemId = parts[1], status = parts[2];
     act(oid, 'review-item', { item_id: itemId, status: status });
+  };
+  X.msItemSave = function (v) {
+    var parts = String(v).split(':'); var oid = parts[0], iid = parts[1];
+    var av = document.querySelector('[data-ms-avail="' + iid + '"]');
+    var pr = document.querySelector('[data-ms-price="' + iid + '"]');
+    var qt = document.querySelector('[data-ms-qty="' + iid + '"]');
+    var body = { item_id: iid, status: av ? av.value : 'found' };
+    if (pr && pr.value !== '') body.actual_price = Math.round(Number(pr.value) || 0);
+    if (qt && qt.value !== '') body.actual_qty = Number(qt.value) || 1;
+    act(oid, 'review-item', body);
+  };
+  X.msQuote = function (oid) {
+    var d = S.merchantSmart;
+    var its = (d.detail && d.detail.items) || [];
+    var items = its.map(function (it) {
+      var av = document.querySelector('[data-ms-avail="' + it.id + '"]');
+      var pr = document.querySelector('[data-ms-price="' + it.id + '"]');
+      var qt = document.querySelector('[data-ms-qty="' + it.id + '"]');
+      var o = { id: it.id };
+      if (av) o.status = av.value;
+      if (pr && pr.value !== '') o.actual_price = Math.round(Number(pr.value) || 0);
+      if (qt && qt.value !== '') o.actual_qty = Number(qt.value) || 1;
+      return o;
+    });
+    act(oid, 'quote', { items: items });
   };
 
   setInterval(function () {

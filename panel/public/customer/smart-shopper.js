@@ -65,7 +65,7 @@
     return '<div class="acmsg ' + (ok ? 'ok' : 'err') + '" style="margin-bottom:4px">' + ic(ok ? 'check' : 'alert', 18) + '<span class="sp">' + esc(text) + '</span></div>';
   }
 
-  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, d: { cat: 'grocery', list: '', store: '', addr: '', note: '', area: '', budget: '', handover: 'pickup', items: [] } };
+  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
   S.smartDrv = S.smartDrv || { data: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', detail: null, fp: '', busy: null, hbAt: 0 };
 
   /* ===================== CUSTOMER ===================== */
@@ -115,6 +115,55 @@
     });
   }
 
+  function loadSmartStores() {
+    if (!P_() || S.smart.stores || S.smart.storesLoading) return;
+    S.smart.storesLoading = true;
+    fetch(P_() + '/api/catalog', { cache: 'no-store', headers: { 'content-type': 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : { stores: [] }; })
+      .then(function (j) { S.smart.stores = (j && j.stores) || []; })
+      .catch(function () { S.smart.stores = []; })
+      .then(function () {
+        S.smart.storesLoading = false;
+        if (S.s && S.s.n === 'sl') { try { render(); } catch (e) {} }
+      });
+  }
+  function ssStage(oo) {
+    var s = (oo && oo.status) || '';
+    if (s === 'CANCELLED') return -1;
+    if (['COMPLETED','DELIVERED','READY_FOR_HANDOVER'].indexOf(s) >= 0) return 5;
+    if (['AWAITING_CUSTOMER_APPROVAL','AWAITING_PAYMENT','APPROVED'].indexOf(s) >= 0) return 4;
+    if (s === 'QUOTE_READY' || s === 'QUOTED') return 3;
+    if (['SHOPPING_IN_PROGRESS','BASKET_RETURNED','MERCHANT_REVIEWING','PICKING_LIST_PRINTED','ACCEPTED','assigned','PURCHASED'].indexOf(s) >= 0) return 2;
+    if (s === 'new') return 1;
+    return 0;
+  }
+  function ssTimelineHtml(oo) {
+    var steps = [
+      L('إعداد قائمة المشتريات','Build the shopping list'),
+      L('استلام المتجر للطلب','Store receives the order'),
+      L('تجميع الأصناف ومراجعتها','Pick and review items'),
+      L('إصدار عرض السعر','Issue the quote'),
+      L('موافقة العميل والدفع','Customer approval and payment'),
+      L('التسليم أو الاستلام الذاتي','Delivery or store pickup')
+    ];
+    var cur = ssStage(oo);
+    var active = cur < 0 ? 0 : cur;
+    var rows = steps.map(function (label, i) {
+      var done = cur >= 0 && i < cur;
+      var now = cur >= 0 && i === cur;
+      var color = done ? 'var(--ok,#159b72)' : (now ? 'var(--acc)' : '#cfcfdc');
+      var ring = now ? 'box-shadow:0 0 0 4px var(--tint);' : '';
+      return '<div class="row" style="gap:10px;padding:7px 0;font-size:12px;' + (done || now ? 'color:var(--ink);font-weight:700' : 'color:var(--muted)') + '">' +
+        '<span style="width:9px;height:9px;border-radius:50%;background:' + color + ';flex:none;' + ring + '"></span>' +
+        '<span class="sp">' + label + '</span>' +
+        (now ? '<span class="muted" style="font-size:10px">' + L('الآن','now') + '</span>' : '') + '</div>';
+    }).join('');
+    return '<div style="margin:8px 0 2px">' +
+      (cur < 0 ? '<div class="muted" style="color:var(--err,#d84d60);font-size:12px">' + L('تم إلغاء الطلب','Order cancelled') + '</div>' :
+      '<div class="row" style="gap:10px;margin-bottom:6px"><div style="flex:1;height:6px;border-radius:10px;background:var(--line,#ececf2);overflow:hidden"><div style="height:100%;width:' + Math.round((active + 1) / 6 * 100) + '%;background:var(--acc);border-radius:10px"></div></div><span class="muted" style="font-size:10px;white-space:nowrap">' + (active + 1) + ' / 6</span></div>') +
+      '<div class="timeline">' + rows + '</div></div>';
+  }
+
   var UNITS_SS = ['piece','pack','box','carton','kg','gram','liter','other'];
   function unitLabelSS(u) {
     var map = { piece:['قطعة','Piece'], pack:['علبة','Pack'], box:['صندوق','Box'], carton:['كرتون','Carton'], kg:['كجم','kg'], gram:['غرام','g'], liter:['لتر','L'], other:['أخرى','Other'] };
@@ -126,7 +175,7 @@
   function saveDraftSS() {
     try {
       var d = S.smart.d;
-      localStorage.setItem(draftKeySS(), JSON.stringify({ cat: d.cat, store: d.store, addr: d.addr, note: d.note, area: d.area, budget: d.budget, handover: d.handover, items: d.items || [] }));
+      localStorage.setItem(draftKeySS(), JSON.stringify({ cat: d.cat, store: d.store, storeId: d.storeId || '', addr: d.addr, note: d.note, area: d.area, budget: d.budget, handover: d.handover, replacement: d.replacement || 'ask', schedule: d.schedule || 'asap', items: d.items || [] }));
     } catch (e) {}
     S.smart.draftStatus = 'saved';
     var el = document.getElementById('ssDraftStatus'); if (el) el.textContent = L('تم الحفظ','Saved');
@@ -144,6 +193,9 @@
       if (j.area != null) d.area = j.area;
       if (j.budget != null) d.budget = j.budget;
       if (j.handover) d.handover = j.handover;
+      if (j.replacement) d.replacement = j.replacement;
+      if (j.schedule) d.schedule = j.schedule;
+      if (j.storeId != null) d.storeId = j.storeId;
       if (Array.isArray(j.items)) d.items = j.items;
     } catch (e) {}
   }
@@ -217,9 +269,13 @@
           '<input class="f2" data-item="' + esc(it.id) + '" data-field="name" value="' + esc(it.name || '') + '" placeholder="' + L('اسم الصنف','Product name') + '" style="flex:1;min-width:0" aria-label="name">' +
           '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="width:40px;height:40px" aria-label="actions"><span style="font-size:20px;line-height:1">⋮</span></button>' +
         '</div>' +
-        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
-          '<input class="num" type="number" step="0.1" min="0.1" data-item="' + esc(it.id) + '" data-field="qty" value="' + esc(it.qty || 1) + '" style="width:84px" aria-label="qty">' +
-          '<select class="f2" data-item="' + esc(it.id) + '" data-field="unit" style="flex:1;min-width:120px" aria-label="unit">' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+          '<div class="qty" style="display:flex;align-items:center;border:1px solid var(--line);border-radius:9px;height:36px;overflow:hidden">' +
+            '<button type="button" data-a="ssQtyDelta:' + esc(it.id) + ':-1" style="width:30px;height:100%;border:0;background:var(--surface);color:var(--acc);font-weight:bold;font-size:16px">−</button>' +
+            '<input class="num" type="number" step="0.1" min="0.1" data-item="' + esc(it.id) + '" data-field="qty" value="' + esc(it.qty || 1) + '" style="width:46px;border:0;text-align:center;background:transparent" aria-label="qty">' +
+            '<button type="button" data-a="ssQtyDelta:' + esc(it.id) + ':1" style="width:30px;height:100%;border:0;background:var(--surface);color:var(--acc);font-weight:bold;font-size:16px">+</button>' +
+          '</div>' +
+          '<select class="f2" data-item="' + esc(it.id) + '" data-field="unit" style="flex:1;min-width:110px" aria-label="unit">' +
             UNITS_SS.map(function (u) { return '<option value="' + u + '"' + (it.unit === u ? ' selected' : '') + '>' + unitLabelSS(u) + '</option>'; }).join('') +
           '</select>' +
         '</div>' +
@@ -274,6 +330,7 @@
         detailHtml = '<div class="card" style="display:flex;flex-direction:column;gap:8px">' +
           '<div class="row" style="justify-content:space-between"><b>' + L('تفاصيل الطلب','Order details') + ' #' + esc(oo.id) + '</b><button class="chip" data-a="ssDetailClose">' + L('إغلاق','Close') + '</button></div>' +
           '<div class="muted">' + L('الحالة','Status') + ': ' + esc(oo.status || '') + '</div>' +
+          ssTimelineHtml(oo) +
           '<div style="font-size:14px;white-space:pre-wrap">' + esc(oo.list_text || '') + '</div>' +
           (its.length ? '<div><b>' + L('الأصناف','Items') + '</b>' + its.map(function (it) {
             return '<div class="card" style="padding:6px;margin-top:4px"><div>' + esc(it.name) + ' × ' + (it.actual_qty != null ? it.actual_qty : it.qty) + ' ' + esc(it.unit || '') + '</div>' +
@@ -293,45 +350,136 @@
         '</div>';
       }
     }
-    return head(L('المتسوق الذكي', 'Smart shopper'), 'home') +
-      detailHtml +
-      '<p class="muted">' + L('أنشئ قائمة مشترياتك كفاتورة: أضف الأصناف، الكمية، الوحدة، ملاحظات وصور. يرسل التاجر عرض سعر لاحقاً.', 'Build your shopping list as an invoice: add items, quantity, unit, notes and images. The merchant sends a quote later.') + '</p>' +
-      bannerSafe(S.smart.msg, S.smart.msgType) + bannerSafe(S.smart.err, 'err') +
+    var d2 = S.smart.d;
+    var storeName = (d2.store || '').trim();
+    var selStore = (S.smart.stores || []).filter(function (x) { return x.id === d2.storeId; })[0];
+    if (!storeName && selStore) storeName = (S.lang === 'ar' ? (selStore.name_ar || selStore.name_en) : (selStore.name_en || selStore.name_ar)) || '';
+    var storeMeta = selStore
+      ? (CITIES[selStore.city] ? CITIES[selStore.city][S.lang === 'ar' ? 0 : 1] : (selStore.city || ''))
+      : L('اختر المتجر الذي تريد التسوق منه','Choose the store you want to shop from');
+    var comp = 0;
+    if ((d2.items || []).length) comp++;
+    if (storeName) comp++;
+    if ((d2.addr || '').trim()) comp++;
+    if (d2.handover) comp++;
+    if (d2.replacement) comp++;
+    if ((d2.note || '').trim() || (d2.budget || '')) comp++;
+    var compPct = Math.round(comp / 6 * 100);
+    var storesHtml = '';
+    if (S.smart.storeModal) {
+      var stList = S.smart.stores || [];
+      var storeRows = stList.slice(0, 40).map(function (s) {
+        var nmS = S.lang === 'ar' ? (s.name_ar || s.name_en) : (s.name_en || s.name_ar);
+        return '<button class="card row" style="width:100%;text-align:start" data-a="ssStorePick:' + esc(s.id) + '">' +
+          '<span class="ib s" style="width:40px;height:40px;border-radius:12px">' + ic('store', 18) + '</span>' +
+          '<span class="sp" style="min-width:0"><b>' + esc(nmS || '') + '</b>' +
+          '<span class="muted" style="display:block;font-size:12px">' + esc(CITIES[s.city] ? CITIES[s.city][S.lang === 'ar' ? 0 : 1] : (s.city || '')) + (s.is_open ? '' : ' · ' + L('مغلق','Closed')) + '</span></span></button>';
+      }).join('');
+      storesHtml = '<div style="position:fixed;inset:0;background:#15152888;z-index:80;display:flex;align-items:center;justify-content:center;padding:16px" data-a="ssStoreClose">' +
+        '<div class="card" style="max-width:420px;width:100%;max-height:82vh;overflow:auto;display:flex;flex-direction:column;gap:8px" onclick="event.stopPropagation()">' +
+          '<div class="row" style="justify-content:space-between;align-items:center"><b>' + L('اختر متجراً','Choose a store') + '</b><button class="chip" data-a="ssStoreClose">' + L('إغلاق','Close') + '</button></div>' +
+          '<div class="in"><input id="ssStore" data-ss="store" value="' + esc(d2.store || '') + '" placeholder="' + L('أو اكتب اسم المتجر','Or type a store name') + '"></div>' +
+          (storeRows || '<div class="muted">' + L('جارٍ تحميل المتاجر…','Loading stores…') + '</div>') +
+          '<button class="btn s" data-a="ssStoreClose">' + L('استخدام الاسم المكتوب','Use typed name') + '</button>' +
+        '</div></div>';
+    }
+    var replOpts = [
+      ['ask', L('أطلب موافقتي أولاً','Ask me first'), L('لا يتم استبدال أي صنف دون الرجوع إليك','No item is substituted without asking you')],
+      ['similar', L('بديل مماثل بنفس السعر أو أقل','Similar item at same or lower price'), L('يسمح بالبدائل المناسبة ضمن هذا الشرط','Allows suitable substitutes under this rule')],
+      ['remove', L('لا أريد بدائل','No substitutes'), L('احذف الصنف غير المتوفر من العرض','Remove unavailable items from the quote')]
+    ];
+    var replHtml = '<div class="card" style="display:flex;flex-direction:column;padding:4px 14px">' + replOpts.map(function (o, i) {
+      var on = (d2.replacement || 'ask') === o[0];
+      return '<button class="row" style="width:100%;text-align:start;background:none;border:0;padding:11px 0;gap:10px;' + (i ? 'border-top:1px solid var(--line);' : '') + '" data-a="ssReplacement:' + o[0] + '">' +
+        '<span style="width:18px;height:18px;border-radius:50%;border:2px solid ' + (on ? 'var(--acc)' : '#cfcfdc') + ';display:grid;place-items:center;flex:none">' + (on ? '<span style="width:9px;height:9px;border-radius:50%;background:var(--acc);display:block"></span>' : '') + '</span>' +
+        '<span class="sp"><b style="font-size:13px">' + o[1] + '</b><span class="muted" style="display:block;font-size:11px;margin-top:3px">' + o[2] + '</span></span></button>';
+    }).join('') + '</div>';
+    var handoverHtml = '<div class="card" style="display:flex;flex-direction:column;padding:4px 14px">' +
+      [['delivery', '🚴 ' + L('توصيل إلى عنواني','Deliver to my address'), L('استلام الطلب عبر مندوب هيتلك','Receive the order via a HEETLAK courier')],
+       ['pickup', '🏬 ' + L('استلام ذاتي من المتجر','Pick up from the store'), L('تستلم مشترياتك بعد تجهيزها','Collect your items after they are ready')]].map(function (o, i) {
+        var on = (d2.handover || 'pickup') === o[0];
+        return '<button class="row" style="width:100%;text-align:start;background:none;border:0;padding:11px 0;gap:10px;' + (i ? 'border-top:1px solid var(--line);' : '') + '" data-a="ssHandover:' + o[0] + '">' +
+          '<span style="width:18px;height:18px;border-radius:50%;border:2px solid ' + (on ? 'var(--acc)' : '#cfcfdc') + ';display:grid;place-items:center;flex:none">' + (on ? '<span style="width:9px;height:9px;border-radius:50%;background:var(--acc);display:block"></span>' : '') + '</span>' +
+          '<span class="sp"><b style="font-size:13px">' + o[1] + '</b><span class="muted" style="display:block;font-size:11px;margin-top:3px">' + o[2] + '</span></span></button>';
+      }).join('') + '</div>';
+    var schedVal = d2.schedule || 'asap';
+    var editorHtml =
       '<div class="card" style="display:flex;flex-direction:column;gap:10px">' +
-      '<div class="row" style="justify-content:space-between;align-items:center">' +
-        '<b style="font-size:14px">' + L('نوع الطلب', 'Request type') + '</b>' +
-        '<span id="ssDraftStatus" class="muted" style="font-size:12px">' + (S.smart.draftStatus === 'saving' ? L('جارٍ الحفظ…','Saving…') : L('تم الحفظ','Saved')) + '</span>' +
+        '<div class="row" style="justify-content:space-between;align-items:center">' +
+          '<b style="font-size:14px">' + L('نوع الطلب','Request type') + '</b>' +
+          '<span id="ssDraftStatus" class="muted" style="font-size:12px">' + (S.smart.draftStatus === 'saving' ? L('جارٍ الحفظ…','Saving…') : L('تم الحفظ','Saved')) + '</span>' +
+        '</div>' +
+        chips +
+        '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:14px">' + L('المتجر المختار','Selected store') + '</b><button class="chip" data-a="ssStoreOpen">' + L('تغيير المتجر','Change store') + '</button></div>' +
+        '<div class="card row" style="gap:10px;box-shadow:none;background:var(--tint)"><span class="ib s" style="width:42px;height:42px">' + ic('store', 20) + '</span><span class="sp" style="min-width:0"><b style="font-size:13px">' + esc(storeName || L('اختر المتجر','Choose a store')) + '</b><span class="muted" style="display:block;font-size:11px;margin-top:3px">' + esc(storeMeta) + '</span></span></div>' +
+        '<div class="card" style="box-shadow:none;background:var(--tint);font-size:12px;line-height:1.7">' + L('اكتب قائمة مشترياتك، ودع المتجر يجهّزها لك. راجع الأصناف والسعر قبل تأكيد الطلب.','Write your shopping list, and let the store prepare it. Review the items and price before you confirm.') + '</div>' +
+        '<b style="font-size:14px">' + L('قائمة مشترياتك','Your shopping list') + '</b>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+          '<button class="btn s" style="width:auto;min-height:40px" data-a="ssAddItem">+ ' + L('إضافة صنف','Add item') + '</button>' +
+          '<button class="btn g" style="width:auto;min-height:40px" data-a="ssTogglePaste">' + L('لصق قائمة','Paste list') + '</button>' +
+          '<button class="btn g" style="width:auto;min-height:40px" data-a="mic">' + ic('user', 16) + ' ' + L('إدخال صوتي','Voice input') + '</button>' +
+          '<button class="btn g" style="width:auto;min-height:40px" data-a="ssTipImages">' + L('صور الأصناف','Item images') + '</button>' +
+        '</div>' +
+        pasteArea +
+        (itemsHtml || '<div class="card emptyc"><span class="ib s">' + ic('list', 24) + '</span><b>' + L('لا توجد أصناف بعد','No items yet') + '</b><span class="muted">' + L('أضف صنفاً أو الصق قائمة.','Add an item or paste a list.') + '</span></div>') +
+        '<b style="font-size:14px;margin-top:4px">' + L('تفضيلات الاستبدال','Substitution preferences') + '</b>' +
+        replHtml +
+        '<b style="font-size:14px">' + L('طريقة الاستلام','Handover method') + '</b>' +
+        handoverHtml +
+        '<b style="font-size:14px">' + ((d2.handover === 'delivery') ? L('عنوان التوصيل','Delivery address') : L('العنوان / للتواصل','Address / contact')) + '</b>' + addrs +
+        '<div class="in"><input id="ssAddr" data-ss="addr" value="' + esc(d2.addr || '') + '" placeholder="' + L('الحي، الشارع، معلم قريب', 'Area, street, landmark') + '" aria-label="' + L('عنوان التوصيل', 'Delivery address') + '"></div>' +
+        '<div class="row" style="gap:10px;align-items:flex-end">' +
+          '<div style="flex:1;min-width:0"><div class="muted" style="font-size:11px;margin-bottom:5px">' + L('الميزانية التقديرية (د.ل)','Estimated budget (LYD)') + '</div><div class="in"><input id="ssBudget" data-ss="budget" type="number" step="1" value="' + esc(d2.budget || '') + '" placeholder="' + L('اختياري','Optional') + '"></div></div>' +
+          '<div style="flex:1;min-width:0"><div class="muted" style="font-size:11px;margin-bottom:5px">' + L('وقت التجهيز','Preparation time') + '</div><select class="f2" id="ssSchedule" data-ss="schedule">' +
+            '<option value="asap"' + (schedVal === 'asap' ? ' selected' : '') + '>' + L('في أقرب وقت','As soon as possible') + '</option>' +
+            '<option value="1h"' + (schedVal === '1h' ? ' selected' : '') + '>' + L('خلال ساعة','Within an hour') + '</option>' +
+            '<option value="later"' + (schedVal === 'later' ? ' selected' : '') + '>' + L('موعد لاحق','Later') + '</option>' +
+          '</select></div>' +
+        '</div>' +
+        '<b style="font-size:14px">' + L('ملاحظات عامة','General notes') + '</b>' +
+        '<div class="in"><input id="ssNote" data-ss="note" value="' + esc(d2.note || '') + '" placeholder="' + L('أي تعليمات إضافية للمتجر...','Any extra instructions for the store...') + '"></div>' +
+        cityChips() +
+        '<div class="card" style="background:var(--tint);box-shadow:none;font-size:12px;line-height:1.8">' + L('لن يتم احتساب أي أسعار الآن. سيجهّز المتجر قائمتك، ثم يرسل لك عرض السعر الفعلي لمراجعته والموافقة عليه.','No prices are added now. The store prepares your list, then sends the actual quote for you to review and approve.') + '</div>' +
+        '<div class="card sum"><div><span>' + L('عدد الأصناف','Items') + '</span><span>' + (d2.items || []).length + '</span></div>' +
+          (d2.budget ? '<div><span>' + L('الميزانية التقديرية','Estimated budget') + '</span><span>' + esc(d2.budget) + '</span></div>' : '') +
+          '<div class="muted" style="font-size:12px">' + L('لا تُعرض أسعار قبل إدخال التاجر للأسعار الفعلية.','No prices are shown until the merchant enters actual prices.') + '</div></div>' +
+        '<button class="btn p" data-a="ssSubmit" ' + (S.smart.busy ? 'disabled' : '') + '>' + (S.smart.busy ? '<span class="spn"></span>' : ic('list', 20)) + ' ' + L('إرسال قائمة المشتريات','Send shopping list') + '</button>' +
+        '<div class="muted" style="font-size:12px">' + ic('shield', 13) + ' ' + L('لا يظهر الطلب لأكثر من مندوب واحد في نفس الوقت.','The request is shown to one driver at a time.') + '</div>' +
+      '</div>';
+    return head(L('المتسوق الذكي', 'Smart shopper'), 'home') +
+      storesHtml +
+      detailHtml +
+      bannerSafe(S.smart.msg, S.smart.msgType) + bannerSafe(S.smart.err, 'err') +
+      '<div style="display:grid;grid-template-columns:repeat(3,1fr);background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:12px">' +
+        '<div style="text-align:center;padding:12px 5px"><div style="font-size:17px;font-weight:900">' + (d2.items || []).length + '</div><div class="muted" style="font-size:10px;margin-top:4px">' + L('صنف في القائمة','Items') + '</div></div>' +
+        '<div style="text-align:center;padding:12px 5px;border-inline-start:1px solid var(--line)"><div style="font-size:17px;font-weight:900">' + compPct + '%</div><div class="muted" style="font-size:10px;margin-top:4px">' + L('اكتمال البيانات','Completion') + '</div></div>' +
+        '<div style="text-align:center;padding:12px 5px;border-inline-start:1px solid var(--line)"><div style="font-size:17px;font-weight:900">' + L('مباشر','Live') + '</div><div class="muted" style="font-size:10px;margin-top:4px">' + L('تجهيز المتجر','Store prep') + '</div></div>' +
       '</div>' +
-      chips +
-      '<div class="row" style="gap:8px;flex-wrap:wrap">' +
-        '<button class="btn s" style="width:auto;min-height:40px" data-a="ssAddItem">+ ' + L('إضافة صنف جديد','Add new item') + '</button>' +
-        '<button class="btn g" style="width:auto;min-height:40px" data-a="ssTogglePaste">' + L('لصق قائمة','Paste list') + '</button>' +
-        '<button class="btn g" style="width:auto;min-height:40px" data-a="mic">' + ic('user', 16) + ' ' + L('إدخال صوتي','Voice input') + '</button>' +
-      '</div>' +
-      pasteArea +
-      (itemsHtml || '<div class="card emptyc"><span class="ib s">' + ic('list', 24) + '</span><b>' + L('لا توجد أصناف بعد','No items yet') + '</b><span class="muted">' + L('أضف صنفاً أو الصق قائمة.','Add an item or paste a list.') + '</span></div>') +
-      '<b style="font-size:14px;margin-top:4px">' + L('المتجر المفضل (اختياري)','Preferred store (optional)') + '</b>' +
-      '<div class="in"><input id="ssStore" value="' + esc(d.store || '') + '" placeholder="' + L('اسم المتجر','Store name') + '" aria-label="store"></div>' +
-      '<b style="font-size:14px">' + L('عنوان التوصيل', 'Delivery address') + '</b>' + addrs +
-      '<div class="in"><input id="ssAddr" value="' + esc(d.addr || '') + '" placeholder="' + L('الحي، الشارع، معلم قريب', 'Area, street, landmark') + '" aria-label="' + L('عنوان التوصيل', 'Delivery address') + '"></div>' +
-      '<div class="in"><input id="ssNote" value="' + esc(d.note || '') + '" placeholder="' + L('تعليمات عامة (اختياري)','General instructions (optional)') + '" aria-label="' + L('تعليمات','Instructions') + '"></div>' +
-      '<div class="in"><input id="ssBudget" type="number" step="1" value="' + esc(d.budget || '') + '" placeholder="' + L('الميزانية التقديرية (اختياري)','Estimated budget (optional)') + '" aria-label="budget"></div>' +
-      '<div class="chips">' +
-        '<button class="chip ' + ((d.handover || 'pickup') === 'pickup' ? 'on' : '') + '" data-a="ssHandover:pickup">' + L('استلام ذاتي','Pickup') + '</button>' +
-        '<button class="chip ' + (d.handover === 'delivery' ? 'on' : '') + '" data-a="ssHandover:delivery">' + L('توصيل','Delivery') + '</button>' +
-      '</div>' +
-      cityChips() +
-      '<div class="card sum"><div><span>' + L('عدد الأصناف','Items') + '</span><span>' + (d.items || []).length + '</span></div>' +
-        (d.budget ? '<div><span>' + L('الميزانية التقديرية','Estimated budget') + '</span><span>' + esc(d.budget) + '</span></div>' : '') +
-        '<div class="muted" style="font-size:12px">' + L('لا تُعرض أسعار قبل إدخال التاجر للأسعار الفعلية.','No prices are shown until the merchant enters actual prices.') + '</div></div>' +
-      '<button class="btn p" data-a="ssSubmit" ' + (S.smart.busy ? 'disabled' : '') + '>' + (S.smart.busy ? '<span class="spn"></span>' : ic('list', 20)) + ' ' + L('إرسال قائمة المشتريات','Send shopping list') + '</button>' +
-      '<div class="muted" style="font-size:12px">' + ic('shield', 13) + ' ' + L('لا يظهر الطلب لأكثر من مندوب واحد في نفس الوقت.','The request is shown to one driver at a time.') + '</div>' +
-      '</div>' +
+      editorHtml +
       '<h2>' + L('طلباتي', 'My requests') + '</h2>' + listHtml;
   };
 
   X.smartLogin = function () { S.after = 'sl'; S.s = { n: 'login' }; save(); render(); };
   X.ssCat = function (v) { if (!CATS[v]) return; S.smart.d.cat = v; S.smart.err = ''; render(); };
+  X.ssStoreOpen = function () { S.smart.storeModal = true; loadSmartStores(); render(); };
+  X.ssStoreClose = function () { S.smart.storeModal = false; render(); };
+  X.ssStorePick = function (v) {
+    var s = (S.smart.stores || []).filter(function (x) { return x.id === v; })[0];
+    if (!s) return;
+    S.smart.d.storeId = s.id;
+    S.smart.d.store = (S.lang === 'ar' ? (s.name_ar || s.name_en) : (s.name_en || s.name_ar)) || '';
+    S.smart.storeModal = false; saveDraftSS(); render();
+  };
+  X.ssReplacement = function (v) { if (['ask','similar','remove'].indexOf(v) < 0) return; S.smart.d.replacement = v; saveDraftSS(); render(); };
+  X.ssQtyDelta = function (v) {
+    var parts = String(v).split(':'); var dir = parseInt(parts.pop(), 10) || 0;
+    var id = parts.join(':');
+    var it = (S.smart.d.items || []).filter(function (x) { return x.id === id; })[0];
+    if (!it) return;
+    it.qty = Math.max(0.1, Math.round(((parseFloat(it.qty) || 1) + dir) * 10) / 10);
+    saveDraftSS(); render();
+  };
+  X.ssTipImages = function () { S.smart.msg = L('أضف صنفاً ثم اختر ⋮ لإرفاق صورة.','Add an item, then choose ⋮ to attach an image.'); S.smart.msgType = 'ok'; render(); };
   X.ssAddrPick = function (v) {
     var a = (S.smart.addrs || []).filter(function (x) { return x.id === v; })[0];
     if (!a) return;
@@ -446,17 +594,21 @@
     S.smart.busy = true; S.smart.err = ''; S.smart.msg = ''; render();
     try {
       var text = items.map(function (it) { return (it.qty || 1) + ' ' + (it.unit || '') + ' ' + (it.name || '').trim(); }).join('، ');
-      var payloadItems = items.map(function (it, idx) { return { name: (it.name || '').trim(), qty: parseFloat(it.qty) || 1, unit: it.unit || '', notes: it.notes || '', image_url: it.image || '', replacement_policy: 'ask', sort_order: idx }; });
+      var rep = ['ask','similar','remove'].indexOf(d.replacement) >= 0 ? d.replacement : 'ask';
+      var sched = d.schedule || 'asap';
+      var schedAt = sched === '1h' ? Date.now() + 3600000 : (sched === 'later' ? Date.now() + 3 * 3600000 : null);
+      var payloadItems = items.map(function (it, idx) { return { name: (it.name || '').trim(), qty: parseFloat(it.qty) || 1, unit: it.unit || '', notes: it.notes || '', image_url: it.image || '', replacement_policy: rep, sort_order: idx }; });
       await authFetch('/api/account/smart-orders', {
         method: 'POST',
         body: JSON.stringify({
           list_text: text, category: d.cat, city: S.city,
-          address_text: (d.addr || '').trim(), store_name: (d.store || '').trim(), note: (d.note || '').trim(),
-          items: payloadItems, handover_mode: d.handover || 'pickup', replacement_policy: 'ask',
+          address_text: (d.addr || '').trim(), store_name: (d.store || '').trim(), store_id: d.storeId || '', note: (d.note || '').trim(),
+          items: payloadItems, handover_mode: d.handover || 'pickup', replacement_policy: rep,
+          scheduled_pickup_at: schedAt,
           budget: d.budget ? parseFloat(d.budget) : null
         })
       });
-      S.smart.d = { cat: d.cat, store: '', addr: d.addr, note: '', area: d.area, budget: '', handover: 'pickup', items: [] };
+      S.smart.d = { cat: d.cat, store: '', storeId: '', addr: d.addr, note: '', area: d.area, budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] };
       S.smart.draftLoaded = false;
       try { localStorage.removeItem(draftKeySS()); } catch (e) {}
       S.smart.msg = L('تم إرسال قائمة المشتريات.','Shopping list sent.');
@@ -671,6 +823,7 @@
     });
     appEl.addEventListener('change', function (e) {
       var t = e.target;
+      if (t && t.dataset && t.dataset.ss) { S.smart.d[t.dataset.ss] = t.value; scheduleDraftSS(); }
       if (t && t.dataset && t.dataset.ssi) {
         var file = t.files && t.files[0];
         var id = t.dataset.ssi;
