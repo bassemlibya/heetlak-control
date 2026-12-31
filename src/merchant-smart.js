@@ -4,6 +4,11 @@
   var P_ = function () { return typeof API_BASE !== 'undefined' && API_BASE; };
   S.merchantSmart = S.merchantSmart || { orders: null, loaded: false, loading: false, enabled: true, err: '', msg: '', msgType: 'ok', busy: null, detailId: null, detail: null, detailLoading: false };
 
+  function unitLbl(u) {
+    var map = { piece:['قطعة','Piece'], pack:['علبة','Pack'], box:['صندوق','Box'], carton:['كرتون','Carton'], bag:['كيس','Bag'], bottle:['قارورة','Bottle'], tray:['طبق','Tray'], kg:['كجم','kg'], gram:['غرام','g'], liter:['لتر','L'], other:['أخرى','Other'] };
+    var x = map[u] || [u || '', u || ''];
+    return L(x[0], x[1]);
+  }
   function errMsg(e) {
     var c = (e && (e.code || e.message)) || 'network';
     var M = { unauthorized: ['سجّل الدخول كتاجر.', 'Sign in as a merchant.'], forbidden: ['لا صلاحية.', 'No permission.'], not_found: ['غير موجود.', 'Not found.'], invalid_transition: ['الحالة تغيرت. حدّث.', 'State changed. Refresh.'], bad_code: ['رمز غير صحيح.', 'Bad code.'], network: ['تعذّر الاتصال.', 'Network error.'] };
@@ -65,7 +70,7 @@
           var priceV = (it.actual_price != null ? it.actual_price : '');
           var qtyV = (it.actual_qty != null ? it.actual_qty : it.qty);
           h += '<div class="card" style="padding:8px;display:flex;flex-direction:column;gap:6px">' +
-            '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:13px">' + esc(it.name) + '</b><span class="muted" style="font-size:11px">' + esc(it.qty) + ' ' + esc(it.unit || '') + '</span></div>' +
+            '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:13px">' + esc(it.name) + '</b><span class="muted" style="font-size:11px">' + esc(it.qty) + ' ' + esc(unitLbl(it.unit)) + '</span></div>' +
             (it.notes ? '<div class="muted" style="font-size:11px">' + esc(it.notes) + '</div>' : '') +
             (it.image_url ? '<img src="' + esc(it.image_url) + '" alt="" style="max-width:90px;max-height:90px;border-radius:10px;object-fit:cover">' : '') +
             '<div class="row" style="gap:6px;flex-wrap:wrap">' +
@@ -122,7 +127,7 @@
     var css = 'body{font-family:Arial,sans-serif;margin:0;padding:8px;width:' + w + ';font-size:' + (format === 'a4' ? '12px' : '11px') + ';}' +
       'h1{font-size:14px;text-align:center;margin:4px 0;} .muted{color:#555;font-size:10px;} table{width:100%;border-collapse:collapse;margin-top:6px;} th,td{border:1px solid #999;padding:3px;font-size:10px;} .chk{display:inline-block;width:12px;height:12px;border:1px solid #000;margin:0 2px;} .phrase{margin-top:8px;font-weight:bold;text-align:center;font-size:11px;} .note{border:1px dashed #999;padding:4px;margin-top:6px;min-height:40px;font-size:10px;}';
     var rows = (its || []).map(function (it, i) {
-      return '<tr><td>' + (i + 1) + '</td><td>' + esc(it.name) + '</td><td>' + esc(it.qty) + '</td><td>' + esc(it.unit || '') + '</td><td><span class="chk"></span></td><td style="min-width:60px"></td></tr>';
+      return '<tr><td>' + (i + 1) + '</td><td>' + esc(it.name) + '</td><td>' + esc(it.qty) + '</td><td>' + esc(unitLbl(it.unit)) + '</td><td style="min-width:70px">' + esc(it.notes || '') + '</td><td><span class="chk"></span></td><td style="min-width:60px"></td></tr>';
     }).join('');
     return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Picking list</title><style>' + css + '</style></head><body>' +
       '<h1>' + esc(L('قائمة تجهيز','Picking list')) + '</h1>' +
@@ -132,7 +137,7 @@
       '<div><b>' + esc(L('التاريخ','Date')) + ':</b> ' + new Date().toLocaleString() + '</div>' +
       (o.customer_name ? '<div><b>' + esc(L('العميل','Customer')) + ':</b> ' + esc(o.customer_name) + '</div>' : '') +
       (o.note ? '<div><b>' + esc(L('تعليمات العميل','Customer notes')) + ':</b> ' + esc(o.note) + '</div>' : '') +
-      '<table><thead><tr><th>#</th><th>' + esc(L('الصنف','Item')) + '</th><th>' + esc(L('الكمية','Qty')) + '</th><th>' + esc(L('الوحدة','Unit')) + '</th><th>' + esc(L('مربع','Check')) + '</th><th>' + esc(L('ناقص/بديل','Missing/Substitute')) + '</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<table><thead><tr><th>#</th><th>' + esc(L('الصنف','Item')) + '</th><th>' + esc(L('الكمية','Qty')) + '</th><th>' + esc(L('الوحدة','Unit')) + '</th><th>' + esc(L('ملاحظات','Notes')) + '</th><th>' + esc(L('مربع','Check')) + '</th><th>' + esc(L('ناقص/بديل','Missing/Substitute')) + '</th></tr></thead><tbody>' + rows + '</tbody></table>' +
       '<div class="note">' + esc(L('ملاحظات العامل','Worker notes')) + ':</div>' +
       '<div class="note">' + esc(L('مراجعة التاجر','Merchant review')) + ':</div>' +
       '<div class="phrase">' + esc(L('قائمة تجهيز وليست فاتورة مالية','Picking list, not a financial invoice')) + '</div>' +
