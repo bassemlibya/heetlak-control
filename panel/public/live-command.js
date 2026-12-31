@@ -314,6 +314,9 @@
       // Expected routes
       map.addSource('lc-src-routes', { type: 'geojson', data: EMPTY });
       map.addLayer({ id: 'lc-routes', type: 'line', source: 'lc-src-routes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#f59e0b', 'line-width': 2, 'line-dasharray': [2, 2], 'line-opacity': 0.75 } });
+      // Live courier route (driver current location -> destination), road geometry when available
+      map.addSource('lc-src-live', { type: 'geojson', data: EMPTY });
+      map.addLayer({ id: 'lc-live-routes', type: 'line', source: 'lc-src-live', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2563eb', 'line-width': 4, 'line-opacity': 0.9 } });
       // Businesses (clustered)
       map.addSource('lc-src-biz', { type: 'geojson', data: EMPTY, cluster: true, clusterMaxZoom: 14, clusterRadius: 46 });
       map.addLayer({ id: 'lc-biz-cluster', type: 'circle', source: 'lc-src-biz', filter: ['has', 'point_count'], paint: {
@@ -389,10 +392,45 @@
     try { const s = map.getSource(srcId); if (s) s.setData(data); } catch (e) {}
   }
 
+  function hdistKm(lat1, lng1, lat2, lng2) {
+    const R = 6371, rad = Math.PI / 180;
+    const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+    const x = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(x)));
+  }
+  function liveEta(d, o) {
+    if (!d || d.lat == null || d.lng == null || !o) return null;
+    let lat = null, lng = null;
+    if (o.status === 'out_for_delivery' && o.customer_lat != null && o.customer_lng != null) { lat = +o.customer_lat; lng = +o.customer_lng; }
+    else if (o.store_lat != null && o.store_lng != null) { lat = +o.store_lat; lng = +o.store_lng; }
+    if (lat == null || lng == null) return null;
+    const km = hdistKm(+d.lat, +d.lng, lat, lng) * 1.35;
+    const sp = (d.speed != null && +d.speed >= 2) ? Math.min(90, +d.speed) : 20;
+    const eta = Math.max(1, Math.round(km / sp * 60));
+    return { km, eta, speed: sp, live: d.speed != null && +d.speed >= 2 };
+  }
+  function roadRoute(o, d, to) {
+    LC._rt = LC._rt || {};
+    const k = Math.round(+d.lat * 1000) + ',' + Math.round(+d.lng * 1000) + '>' + Math.round(to[1] * 1000) + ',' + Math.round(to[0] * 1000);
+    const c = LC._rt[o.id];
+    if (c && c.key === k && c.coords && Date.now() - c.at < 60000) return c.coords;
+    if (!c || c.busyKey !== k) {
+      LC._rt[o.id] = { key: k, busyKey: k, coords: c ? c.coords : null, at: c ? c.at : 0 };
+      try {
+        fetch('https://router.project-osrm.org/route/v1/driving/' + (+d.lng).toFixed(6) + ',' + (+d.lat).toFixed(6) + ';' + (+to[0]).toFixed(6) + ',' + (+to[1]).toFixed(6) + '?overview=full&geometries=geojson&steps=false')
+          .then((r) => r.ok ? r.json() : null).then((j) => {
+            const rt = j && j.routes && j.routes[0];
+            LC._rt[o.id] = { key: k, coords: rt && rt.geometry ? rt.geometry.coordinates : null, at: Date.now() };
+            if (LC.map && LC.mapReady) updateMapData();
+          }).catch(() => { LC._rt[o.id] = { key: k, coords: null, at: Date.now() }; });
+      } catch (e) {}
+    }
+    return (c && c.coords) ? c.coords : [[+d.lng, +d.lat], to];
+  }
   function updateMapData() {
     const st = LC.state; if (!st || !LC.map || !LC.mapReady) return;
     const feat = (lng, lat, props) => ({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [lng, lat] } });
-    const drvF = [], bizF = [], homeF = [], ordF = [], custF = [], smartF = [], heatF = [], routeF = [], zoneF = [];
+    const drvF = [], bizF = [], homeF = [], ordF = [], custF = [], smartF = [], heatF = [], routeF = [], liveF = [], zoneF = [];
     const drvById = {};
     for (const d of st.drivers || []) {
       drvById[d.id] = d;
@@ -415,6 +453,13 @@
       }
       if (o.store_lat != null && o.customer_lat != null) {
         routeF.push({ type: 'Feature', properties: { id: o.id, late: o.late ? 1 : 0 }, geometry: { type: 'LineString', coordinates: [[o.store_lng, o.store_lat], [o.customer_lng, o.customer_lat]] } });
+      }
+      const dOrd = o.driver_id ? drvById[o.driver_id] : null;
+      if (dOrd && dOrd.lat != null && dOrd.lng != null) {
+        let to = null;
+        if (o.status === 'out_for_delivery' && o.customer_lat != null && o.customer_lng != null) to = [+o.customer_lng, +o.customer_lat];
+        else if (o.store_lat != null && o.store_lng != null) to = [+o.store_lng, +o.store_lat];
+        if (to) liveF.push({ type: 'Feature', properties: { id: o.id, status: o.status }, geometry: { type: 'LineString', coordinates: roadRoute(o, dOrd, to) } });
       }
     }
     for (const c of st.customers || []) {
@@ -445,6 +490,7 @@
     setData('lc-src-zones', { type: 'FeatureCollection', features: zoneF });
     setData('lc-src-heat', { type: 'FeatureCollection', features: heatF });
     setData('lc-src-routes', { type: 'FeatureCollection', features: routeF });
+    setData('lc-src-live', { type: 'FeatureCollection', features: liveF });
     applyVisibility();
     renderLegend();
     if (!LC._fitted) fitAll();
@@ -456,7 +502,7 @@
       ['businesses', ['lc-biz-cluster', 'lc-biz-points']], ['home', ['lc-home-cluster', 'lc-home-points']],
       ['drivers', ['lc-drv-cluster', 'lc-drv-points']], ['orders', ['lc-ord-pickup', 'lc-ord-dest']],
       ['customers', ['lc-cust']], ['smart', ['lc-smart']], ['zones', ['lc-zone-fill', 'lc-zone-line']],
-      ['heatmap', ['lc-heat']], ['routes', ['lc-routes']],
+      ['heatmap', ['lc-heat']], ['routes', ['lc-routes', 'lc-live-routes']],
     ];
     for (const [key, ids] of pairs) {
       const v = LC.layers[key] ? 'visible' : 'none';
@@ -647,6 +693,8 @@
 
   function driverCard(d) {
     const canMove = ['available', 'paused', 'offline'].includes(d.status) || d.load === 0;
+    const curO = (LC.state.orders || []).find((x) => x.id === (d.current_order && d.current_order.id)) || (LC.state.orders || []).find((x) => x.driver_id === d.id && ['confirmed', 'preparing', 'out_for_delivery'].includes(x.status));
+    const le = liveEta(d, curO);
     const statusBtns = d.status === 'available'
       ? `<button class="btn sm outline" data-lc="drv-status" data-id="${esc(d.id)}" data-arg="paused">${L('إيقاف مؤقت', 'Pause')}</button><button class="btn sm danger" data-lc="drv-status" data-id="${esc(d.id)}" data-arg="offline">${L('غير متصل', 'Offline')}</button>`
       : (d.status === 'paused' || d.status === 'offline' || d.status === 'location_unavailable')
@@ -665,6 +713,8 @@
         ${kv(L('عدد الطلبات النشطة', 'Active orders'), `<b class="num">${d.load}</b>`)}
         ${kv(L('آخر تحديث GPS', 'Last GPS update'), d.last_update ? `${fmtDT(d.last_update)} <span class="muted">(${esc(ageTxt(d.age_sec))})</span>` : '—')}
         ${kv(L('السرعة', 'Speed'), d.speed != null ? `<span class="num" dir="ltr">${Math.round(Number(d.speed))} km/h</span>` : '—')}
+        ${le ? kv(L('المسافة المتبقية', 'Remaining distance'), `<span class="num" dir="ltr">${le.km.toFixed(1)} km</span>`) : ''}
+        ${le ? kv(L('الوصول المتوقع', 'Estimated arrival'), `<span class="num" dir="ltr">${le.eta} min</span> <span class="muted">(${new Date(Date.now() + le.eta * 60000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })})</span>`) : ''}
         ${kv(L('المركبة', 'Vehicle'), esc(d.vehicle || 'bike'))}
         ${kv(L('الهاتف', 'Phone'), d.phone ? `<a class="num" dir="ltr" href="tel:${esc(d.phone)}">${esc(d.phone)}</a>` : '<span class="muted">' + L('حسب الصلاحية', 'By permission') + '</span>')}
       </div>
@@ -727,6 +777,8 @@
 
   function orderCard(o) {
     const cust = (LC.state.customers || []).find((c) => c.order_id === o.id);
+    const dOrd = o.driver_id ? (LC.state.drivers || []).find((x) => x.id === o.driver_id) : null;
+    const leO = liveEta(dOrd, o);
     const lateMin = (LC.state.settings && LC.state.settings.late_min) || 45;
     const delay = o.age_min > lateMin ? o.age_min - lateMin : 0;
     return `<div class="lc-card">
@@ -744,6 +796,8 @@
         ${kv(L('الوقت المنقضي', 'Elapsed'), `<span class="num">${o.age_min} ${L('دقيقة', 'min')}</span>`)}
         ${kv(L('التأخير', 'Delay'), o.late ? `<span class="pill err">${delay} ${L('دقيقة', 'min')}</span>` : L('لا تأخير', 'No delay'))}
         ${kv(L('المسار', 'Route'), `${o.store_lat != null ? L('استلام محدد', 'Pickup set') : L('لا يوجد موقع استلام', 'No pickup')} · ${o.customer_lat != null ? L('تسليم محدد', 'Drop-off set') : L('لا يوجد موقع تسليم', 'No drop-off')}`)}
+        ${leO ? kv(L('المسافة المتبقية', 'Remaining distance'), `<span class="num" dir="ltr">${leO.km.toFixed(1)} km</span>`) : ''}
+        ${leO ? kv(L('الوصول المتوقع', 'Estimated arrival'), `<span class="num" dir="ltr">${leO.eta} min</span> <span class="muted">(${new Date(Date.now() + leO.eta * 60000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })})</span>`) : ''}
         ${kv(L('تاريخ الإنشاء', 'Created'), fmtDT(o.created_at))}
       </div>
       <div class="row wrap lc-actions">

@@ -353,6 +353,34 @@ export async function handleAccountApi(request, env, url, path, method) {
     await ID.identityAudit(env, 'user', U, 'order_created', 'order', id, null, JSON.stringify({ total, payment_method: methodPay, items: items.length }), 'customer_account');
     return ok(await orderFull(env, U, id), 201);
   }
+  const trm = path.match(/^\/api\/account\/orders\/([^/]+)\/tracking$/);
+  if (method === 'GET' && trm) {
+    const id = decodeURIComponent(trm[1]);
+    const o = await env.DB.prepare('SELECT id,user_id,status,store_id,store_name,address_id,address_text,driver_user_id,driver_name,delivery_lat,delivery_lng FROM customer_orders WHERE id = ? AND user_id = ?').bind(id, U).first();
+    if (!o) return bad('not_found', 404);
+    let store = null;
+    if (o.store_id) store = await env.DB.prepare('SELECT lat,lng FROM businesses WHERE id = ?').bind(o.store_id).first();
+    let dLat = o.delivery_lat, dLng = o.delivery_lng;
+    if ((dLat == null || dLng == null) && o.address_id) {
+      const a = await env.DB.prepare('SELECT lat,lng FROM customer_addresses WHERE id = ? AND user_id = ?').bind(o.address_id, U).first();
+      if (a && a.lat != null && a.lng != null) { dLat = a.lat; dLng = a.lng; }
+    }
+    const active = ['confirmed', 'preparing', 'out_for_delivery'].includes(o.status);
+    let driver = null;
+    if (active && o.driver_user_id) {
+      const d = await env.DB.prepare('SELECT lat,lng,speed,heading,accuracy,updated_at FROM driver_locations WHERE user_id = ?').bind(o.driver_user_id).first();
+      if (d && d.lat != null && d.lng != null && Number(d.lat) !== 0 && Number(d.lng) !== 0) {
+        driver = { name: o.driver_name || '', lat: d.lat, lng: d.lng, speed: d.speed, heading: d.heading, accuracy: d.accuracy, updated_at: d.updated_at };
+      }
+    }
+    return ok({
+      order_id: o.id, status: o.status,
+      store: { name: o.store_name || '', lat: store ? store.lat : null, lng: store ? store.lng : null },
+      destination: { lat: dLat != null ? dLat : null, lng: dLng != null ? dLng : null, address: o.address_text || '' },
+      driver,
+      server_time: now(),
+    });
+  }
   const om = path.match(/^\/api\/account\/orders\/([^/]+)$/);
   if (method === 'GET' && om) {
     const r = await orderFull(env, U, decodeURIComponent(om[1]));

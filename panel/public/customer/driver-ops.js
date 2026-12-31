@@ -61,7 +61,13 @@
       S.drvOps.avail = null;
     }).then(function () { S.drvOps.availLoading = false; });
   }
-  function loadOrders(force) {
+  function trackBox(o) {
+    var dLat = o.delivery_lat, dLng = o.delivery_lng, sLat = o.store_lat, sLng = o.store_lng;
+    return '<div style="margin-top:8px"><div class="muted" style="font-size:12px;margin-bottom:4px">' + esc(L('مسار الطريق إلى العميل', 'Route to the customer')) + '</div>' +
+      '<div data-hl-track="driver" data-order="' + esc(o.id) + '" data-dest-lat="' + (dLat != null ? esc(dLat) : '') + '" data-dest-lng="' + (dLng != null ? esc(dLng) : '') + '" data-store-lat="' + (sLat != null ? esc(sLat) : '') + '" data-store-lng="' + (sLng != null ? esc(sLng) : '') + '" style="height:220px;border-radius:14px;overflow:hidden;background:var(--tint);position:relative"></div>' +
+      '<div data-hl-info="driver" data-order="' + esc(o.id) + '" style="margin-top:6px"></div></div>';
+  }
+  function loadOrders(force, quiet) {
     if (!P_() || DB.me === 'u0') return Promise.resolve();
     if (S.drvOps.loading) return Promise.resolve();
     if (S.drvOps.loaded && !force) return Promise.resolve();
@@ -75,7 +81,9 @@
       else S.drvOps.err = errMsg(e);
     }).then(function () {
       S.drvOps.loading = false;
-      if (S.role === 'k' && S.s && S.s.n === 'rj') { try { render(); } catch (e) {} }
+      var sig = JSON.stringify(S.drvOps.orders);
+      var changed = sig !== S.drvOps.sig; S.drvOps.sig = sig;
+      if ((!quiet || changed) && S.role === 'k' && S.s && S.s.n === 'rj') { try { render(); } catch (e) {} }
     });
   }
   function renderOps() {
@@ -105,6 +113,7 @@
           '<div class="muted">' + esc(o.store_name || '') + ' · ' + esc(String(o.total || 0)) + ' ' + esc(L('د.ل', 'LYD')) + '</div>' +
           (o.address_text ? '<div class="muted">' + ic('user', 13) + ' ' + esc(o.address_text) + '</div>' : '') +
           timelineHtml(o.status) +
+          (out ? trackBox(o) : '') +
           (out ? '<div class="in" style="margin-top:6px"><input id="doOtp_' + esc(o.id) + '" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="' + esc(L('رمز التسليم من العميل', 'Delivery code from customer')) + '" value="' + esc(otpVal) + '" data-do-otp="' + esc(o.id) + '"></div>' +
             '<button class="btn p" data-a="doDeliver:' + esc(o.id) + '"' + (busy ? ' disabled' : '') + '>' + ic('check', 18) + ' ' + esc(busy ? L('جاري التأكيد…', 'Confirming…') : L('تأكيد التسليم', 'Confirm delivery')) + '</button>' : '') +
           '</div>';
@@ -182,6 +191,6 @@
     if (document.hidden || !P_() || S.role !== 'k' || DB.me === 'u0') return;
     if (!S.s || S.s.n !== 'rj') return;
     var ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
-    loadOrders(true);
+    loadOrders(true, true);
   }, 15000);
 })();
