@@ -26,6 +26,9 @@ pattern = "admin.haoma.ly"
 zone_name = "haoma.ly"
 custom_domain = true
 
+[triggers]
+crons = ["* * * * *"]
+
 [[routes]]
 pattern = "heetlak.haoma.ly"
 zone_name = "haoma.ly"

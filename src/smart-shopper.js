@@ -102,7 +102,7 @@
     return '<div class="acmsg ' + (ok ? 'ok' : 'err') + '" style="margin-bottom:4px">' + ic(ok ? 'check' : 'alert', 18) + '<span class="sp">' + esc(text) + '</span></div>';
   }
 
-  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, pasteText: '', pastePreview: null, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, mode: 'wizard', step: 1, viewOrderId: null, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', addressId: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
+  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, pasteText: '', pastePreview: null, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storesLoaded: false, storeModal: false, mode: 'wizard', step: 1, viewOrderId: null, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', addressId: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
   S.smartDrv = S.smartDrv || { data: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', detail: null, fp: '', busy: null, hbAt: 0 };
 
   /* ===================== CUSTOMER ===================== */
@@ -152,8 +152,29 @@
     });
   }
 
+  function autoCitySS() {
+    try {
+      if (S.city && typeof CITIES !== 'undefined' && CITIES[S.city]) return;
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        try {
+          var lat = pos.coords.latitude, lng = pos.coords.longitude;
+          var best = null, bestD = Infinity;
+          var cg = (typeof CITYG !== 'undefined') ? CITYG : null;
+          if (cg) {
+            Object.keys(cg).forEach(function (k) {
+              var c = cg[k]; if (!c) return;
+              var d = (c[0] - lat) * (c[0] - lat) + (c[1] - lng) * (c[1] - lng);
+              if (d < bestD) { bestD = d; best = k; }
+            });
+          }
+          if (best) { S.city = best; try { save(); } catch (e) {} try { render(); } catch (e) {} }
+        } catch (e) {}
+      }, function () {}, { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 });
+    } catch (e) {}
+  }
   function loadSmartStores() {
-    if (!P_() || S.smart.stores || S.smart.storesLoading) return;
+    if (!P_() || S.smart.storesLoaded || S.smart.storesLoading) return;
     S.smart.storesLoading = true;
     fetch(P_() + '/api/catalog', { cache: 'no-store', headers: { 'content-type': 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : { stores: [] }; })
@@ -161,7 +182,8 @@
       .catch(function () { S.smart.stores = []; })
       .then(function () {
         S.smart.storesLoading = false;
-        if (S.s && S.s.n === 'sl') { try { render(); } catch (e) {} }
+        S.smart.storesLoaded = true;
+        try { render(); } catch (e) {}
       });
   }
   function ssStage(oo) {
@@ -273,6 +295,7 @@
     if (!S.smart.draftLoaded) { if (!Array.isArray(S.smart.d.items)) S.smart.d.items = []; loadDraftSS(); S.smart.draftLoaded = true; }
     if (!Array.isArray(S.smart.d.items)) S.smart.d.items = [];
     loadMySmart(false);
+    autoCitySS();
     loadSmartAddrs();
     var d = S.smart.d;
     var chips = '<div class="chips">' + Object.keys(CATS).map(function (k) {
@@ -442,10 +465,13 @@
             return '<div class="card" style="padding:6px;margin-top:4px"><div>' + esc(it.name) + ' × ' + (it.actual_qty != null ? it.actual_qty : it.qty) + ' ' + esc(it.unit || '') + '</div>' +
               (it.notes ? '<div class="muted" style="font-size:11px">' + esc(it.notes) + '</div>' : '') +
               (it.actual_price != null ? '<div class="muted">' + L('سعر','Price') + ': ' + esc(it.actual_price) + ' · ' + L('الإجمالي','Total') + ': ' + esc(it.line_total) + '</div>' : '') +
+              (it.estimated_unit_price != null ? '<div class="muted" style="font-size:11px;color:var(--acc)">' + L('سعر تقديري','Estimated price') + ': ' + esc(it.estimated_unit_price) + ' · ' + L('الإجمالي التقديري','Estimated total') + ': ' + esc(it.estimated_line_total) + (it.price_status && it.price_status !== 'estimated' ? ' (' + esc(it.price_status) + ')' : '') + '</div>' : (it.price_status === 'unavailable' ? '<div class="muted" style="font-size:11px;color:#c0392b">' + L('السعر التقديري غير متاح','Estimated price unavailable') + '</div>' : (it.price_status === 'needs_clarification' ? '<div class="muted" style="font-size:11px;color:#c0392b">' + L('يحتاج توضيح','Needs clarification') + '</div>' : ''))) +
+              (it.resolution_status === 'needs_clarification' ? '<div class="muted" style="font-size:11px;color:#c0392b;margin-top:4px">' + esc(it.clarification_question || '') + '</div><div class="row" style="gap:6px;margin-top:4px;flex-wrap:wrap"><button class="chip" data-a="ssClarify:' + esc(oo.id) + ':' + esc(it.id) + '">' + L('إجابة','Answer') + '</button></div>' : '') +
               (it.status === 'not_found' ? '<div class="muted" style="color:#c0392b">' + L('غير متوفر','Not available') + '</div>' : '') +
               (it.substitute_name ? '<div class="muted">' + L('بديل','Substitute') + ': ' + esc(it.substitute_name) + (it.substitute_price != null ? ' (' + esc(it.substitute_price) + ')' : '') + '</div>' : '') +
               '</div>';
           }).join('') + '</div>' : '') +
+          (oo.estimated_subtotal ? '<div class="muted" style="font-size:12px;margin:4px 0">' + L('الإجمالي التقديري','Estimated subtotal') + ': ' + esc(oo.estimated_subtotal) + ' — ' + L('الأسعار تقديرية وليست فاتورة نهائية','Prices are estimates, not a final invoice') + '</div>' : '') +
           quoteHtml + payHtml + pickupHtml + trackHtml + chatHtml +
           (payTotal ? '<div class="muted">' + L('المدفوع','Paid') + ': ' + esc(payTotal) + '</div>' : '') +
         '</div>';
@@ -471,16 +497,17 @@
       var stList = S.smart.stores || [];
       var storeRows = stList.slice(0, 40).map(function (s) {
         var nmS = S.lang === 'ar' ? (s.name_ar || s.name_en) : (s.name_en || s.name_ar);
-        return '<button class="card row" style="width:100%;text-align:start" data-a="ssStorePick:' + esc(s.id) + '">' +
+        var cityNm = CITIES[s.city] ? CITIES[s.city][S.lang === 'ar' ? 0 : 1] : (s.city || '');
+        return '<button class="card row" style="width:100%;text-align:start" data-a="ssStorePick:' + esc(s.id) + '" data-store-row="1" data-store-name="' + esc((nmS || '') + ' ' + (cityNm || '')) + '">' +
           '<span class="ib s" style="width:40px;height:40px;border-radius:12px">' + ic('store', 18) + '</span>' +
           '<span class="sp" style="min-width:0"><b>' + esc(nmS || '') + '</b>' +
-          '<span class="muted" style="display:block;font-size:12px">' + esc(CITIES[s.city] ? CITIES[s.city][S.lang === 'ar' ? 0 : 1] : (s.city || '')) + (s.is_open ? '' : ' · ' + L('مغلق','Closed')) + '</span></span></button>';
+          '<span class="muted" style="display:block;font-size:12px">' + esc(cityNm) + (s.is_open ? '' : ' · ' + L('مغلق','Closed')) + '</span></span></button>';
       }).join('');
       storesHtml = '<div style="position:fixed;inset:0;background:#15152888;z-index:80;display:flex;align-items:center;justify-content:center;padding:16px" data-a="ssStoreClose">' +
         '<div class="card" style="max-width:420px;width:100%;max-height:82vh;overflow:auto;display:flex;flex-direction:column;gap:8px" onclick="event.stopPropagation()">' +
           '<div class="row" style="justify-content:space-between;align-items:center"><b>' + L('اختر متجراً','Choose a store') + '</b><button class="chip" data-a="ssStoreClose">' + L('إغلاق','Close') + '</button></div>' +
-          '<div class="in"><input id="ssStore" data-ss="store" value="' + esc(d2.store || '') + '" placeholder="' + L('أو اكتب اسم المتجر','Or type a store name') + '"></div>' +
-          (storeRows || '<div class="muted">' + L('جارٍ تحميل المتاجر…','Loading stores…') + '</div>') +
+          '<div class="in"><input id="ssStore" data-ss="store" value="' + esc(d2.store || '') + '" placeholder="' + L('بحث سريع عن متجر…','Quick search for a store…') + '"></div>' +
+          '<div style="max-height:300px;overflow:auto;display:flex;flex-direction:column;gap:6px" id="ssStoreList">' + (storeRows || '<div class="muted">' + L('جارٍ تحميل المتاجر…','Loading stores…') + '</div>') + '</div>' +
           '<button class="btn s" data-a="ssStoreClose">' + L('استخدام الاسم المكتوب','Use typed name') + '</button>' +
         '</div></div>';
     }
@@ -504,16 +531,24 @@
           '<span class="sp"><b style="font-size:13px">' + o[1] + '</b><span class="muted" style="display:block;font-size:11px;margin-top:3px">' + o[2] + '</span></span></button>';
       }).join('') + '</div>';
     var schedVal = d2.schedule || 'asap';
-    var editorHtml =
+    var setupHtml =
       '<div class="card" style="display:flex;flex-direction:column;gap:10px">' +
         '<div class="row" style="justify-content:space-between;align-items:center">' +
           '<b style="font-size:14px">' + L('نوع الطلب','Request type') + '</b>' +
           '<span id="ssDraftStatus" class="muted" style="font-size:12px">' + (S.smart.draftStatus === 'saving' ? L('جارٍ الحفظ…','Saving…') : L('تم الحفظ','Saved')) + '</span>' +
         '</div>' +
         chips +
+        '<b style="font-size:14px">' + L('طريقة الاستلام','Handover method') + '</b>' +
+        handoverHtml +
         '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:14px">' + L('المتجر المختار','Selected store') + '</b><button class="chip" data-a="ssStoreOpen">' + L('تغيير المتجر','Change store') + '</button></div>' +
         '<div class="card row" style="gap:10px;box-shadow:none;background:var(--tint)"><span class="ib s" style="width:42px;height:42px">' + ic('store', 20) + '</span><span class="sp" style="min-width:0"><b style="font-size:13px">' + esc(storeName || L('اختر المتجر','Choose a store')) + '</b><span class="muted" style="display:block;font-size:11px;margin-top:3px">' + esc(storeMeta) + '</span></span></div>' +
+        '<b style="font-size:14px">' + ((d2.handover === 'delivery') ? L('عنوان التوصيل','Delivery address') : L('العنوان / للتواصل','Address / contact')) + '</b>' + addrs +
+        '<div class="in"><input id="ssAddr" data-ss="addr" value="' + esc(d2.addr || '') + '" placeholder="' + L('الحي، الشارع، معلم قريب', 'Area, street, landmark') + '" aria-label="' + L('عنوان التوصيل', 'Delivery address') + '"></div>' +
         '<div class="card" style="box-shadow:none;background:var(--tint);font-size:12px;line-height:1.7">' + L('اكتب قائمة مشترياتك، ودع المتجر يجهّزها لك. راجع الأصناف والسعر قبل تأكيد الطلب.','Write your shopping list, and let the store prepare it. Review the items and price before you confirm.') + '</div>' +
+        '<div class="row" style="gap:8px;margin-top:6px"><button class="btn p sp" data-a="ssNext">' + L('التالي: قائمة المشتريات','Next: shopping list') + ' ' + ic('chev', 16) + '</button></div>' +
+      '</div>';
+    var listHtml2 =
+      '<div class="card" style="display:flex;flex-direction:column;gap:10px">' +
         '<b style="font-size:14px">' + L('قائمة مشترياتك','Your shopping list') + '</b>' +
         '<div class="row" style="gap:8px;flex-wrap:wrap">' +
           '<button class="btn s" style="width:auto;min-height:40px" data-a="ssAddItem">+ ' + L('إضافة صنف','Add item') + '</button>' +
@@ -525,10 +560,6 @@
         (itemsHtml || '<div class="card emptyc"><span class="ib s">' + ic('list', 24) + '</span><b>' + L('لا توجد أصناف بعد','No items yet') + '</b><span class="muted">' + L('أضف صنفاً أو الصق قائمة.','Add an item or paste a list.') + '</span></div>') +
         '<b style="font-size:14px;margin-top:4px">' + L('تفضيلات الاستبدال','Substitution preferences') + '</b>' +
         replHtml +
-        '<b style="font-size:14px">' + L('طريقة الاستلام','Handover method') + '</b>' +
-        handoverHtml +
-        '<b style="font-size:14px">' + ((d2.handover === 'delivery') ? L('عنوان التوصيل','Delivery address') : L('العنوان / للتواصل','Address / contact')) + '</b>' + addrs +
-        '<div class="in"><input id="ssAddr" data-ss="addr" value="' + esc(d2.addr || '') + '" placeholder="' + L('الحي، الشارع، معلم قريب', 'Area, street, landmark') + '" aria-label="' + L('عنوان التوصيل', 'Delivery address') + '"></div>' +
         '<div class="row" style="gap:10px;align-items:flex-end">' +
           '<div style="flex:1;min-width:0"><div class="muted" style="font-size:11px;margin-bottom:5px">' + L('الميزانية التقديرية (د.ل)','Estimated budget (LYD)') + '</div><div class="in"><input id="ssBudget" data-ss="budget" type="number" step="1" value="' + esc(d2.budget || '') + '" placeholder="' + L('اختياري','Optional') + '"></div></div>' +
           '<div style="flex:1;min-width:0"><div class="muted" style="font-size:11px;margin-bottom:5px">' + L('وقت التجهيز','Preparation time') + '</div><select class="f2" id="ssSchedule" data-ss="schedule">' +
@@ -539,34 +570,64 @@
         '</div>' +
         '<b style="font-size:14px">' + L('ملاحظات عامة','General notes') + '</b>' +
         '<div class="in"><input id="ssNote" data-ss="note" value="' + esc(d2.note || '') + '" placeholder="' + L('أي تعليمات إضافية للمتجر...','Any extra instructions for the store...') + '"></div>' +
-        cityChips() +
         '<div class="card" style="background:var(--tint);box-shadow:none;font-size:12px;line-height:1.8">' + L('لن يتم احتساب أي أسعار الآن. سيجهّز المتجر قائمتك، ثم يرسل لك عرض السعر الفعلي لمراجعته والموافقة عليه.','No prices are added now. The store prepares your list, then sends the actual quote for you to review and approve.') + '</div>' +
         '<div class="card sum"><div><span>' + L('عدد الأصناف','Items') + '</span><span>' + (d2.items || []).length + '</span></div>' +
           (d2.budget ? '<div><span>' + L('الميزانية التقديرية','Estimated budget') + '</span><span>' + esc(d2.budget) + '</span></div>' : '') +
           '<div class="muted" style="font-size:12px">' + L('لا تُعرض أسعار قبل إدخال التاجر للأسعار الفعلية.','No prices are shown until the merchant enters actual prices.') + '</div></div>' +
-        '<button class="btn p" data-a="ssSubmit" ' + (S.smart.busy ? 'disabled' : '') + '>' + (S.smart.busy ? '<span class="spn"></span>' : ic('list', 20)) + ' ' + L('إرسال قائمة المشتريات','Send shopping list') + '</button>' +
+        '<div class="row" style="gap:8px"><button class="btn g" style="width:auto;min-height:42px" data-a="ssPrev">' + ic('chev', 16) + ' ' + L('رجوع','Back') + '</button><button class="btn p sp" data-a="ssSubmit" ' + (S.smart.busy ? 'disabled' : '') + '>' + (S.smart.busy ? '<span class="spn"></span>' : ic('list', 20)) + ' ' + L('إرسال قائمة المشتريات','Send shopping list') + '</button></div>' +
         '<div class="muted" style="font-size:12px">' + ic('shield', 13) + ' ' + L('لا يظهر الطلب لأكثر من مندوب واحد في نفس الوقت.','The request is shown to one driver at a time.') + '</div>' +
       '</div>';
+
+    // auto-select latest active order for the review screen
+    if (S.smart.step === 3 && !S.smart.viewOrderId && rows && rows.length) {
+      var _act = null;
+      for (var _ri = 0; _ri < rows.length; _ri++) { if (['COMPLETED','CANCELLED','REFUNDED','DELIVERED'].indexOf(rows[_ri].status) < 0) { _act = rows[_ri]; break; } }
+      if (!_act) _act = rows[0];
+      if (_act) { S.smart.viewOrderId = _act.id; S.smart.detailId = _act.id; }
+    }
+    if (S.smart.step === 3 && S.smart.viewOrderId && !S.smart.detailId) S.smart.detailId = S.smart.viewOrderId;
+    if (S.smart.detailId && (!S.smart.detail || (S.smart.detail.order && S.smart.detail.order.id !== S.smart.detailId))) loadSmartDetail(S.smart.detailId, true);
+
+    var reviewHtml = '';
+    if (S.smart.step === 3) {
+      var ordersListHtml = (typeof listHtml !== 'undefined') ? listHtml : '';
+      if (S.smart.detailId && S.smart.detail && S.smart.detail.order) {
+        reviewHtml = detailHtml + '<div style="margin-top:10px"><b style="font-size:13px">' + L('طلباتك','Your requests') + '</b></div>' + ordersListHtml + '<div class="row" style="gap:8px;margin-top:8px"><button class="btn g" style="width:auto;min-height:42px" data-a="ssNewOrder">' + L('طلب جديد','New order') + '</button><button class="btn g" style="width:auto;min-height:42px" data-a="ssGoStep:1">' + L('الرئيسية','Home') + '</button></div>';
+      } else if (rows && rows.length) {
+        reviewHtml = '<div style="margin-bottom:8px"><b style="font-size:13px">' + L('طلباتك','Your requests') + '</b></div>' + ordersListHtml + '<div class="row" style="gap:8px;margin-top:8px"><button class="btn g" style="width:auto;min-height:42px" data-a="ssNewOrder">' + L('طلب جديد','New order') + '</button><button class="btn g" style="width:auto;min-height:42px" data-a="ssGoStep:1">' + L('الرئيسية','Home') + '</button></div>';
+      } else {
+        reviewHtml = '<div class="card"><span class="spn"></span> ' + L('جارٍ تحميل التفاصيل…','Loading details…') + '</div>' + '<div class="row" style="gap:8px;margin-top:8px"><button class="btn g" style="width:auto;min-height:42px" data-a="ssNewOrder">' + L('طلب جديد','New order') + '</button><button class="btn g" style="width:auto;min-height:42px" data-a="ssGoStep:1">' + L('الرئيسية','Home') + '</button></div>';
+      }
+    }
+
     var step = S.smart.step || 1;
     var stepBar = '<div class="card" style="padding:8px;margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:6px;font-size:11px;margin-bottom:6px"><span style="font-weight:' + (step>=1?'700':'400') + ';color:' + (step>=1?'var(--acc)':'var(--muted)') + '">' + L('1. إعداد التسوق','1. Setup') + '</span><span style="font-weight:' + (step>=2?'700':'400') + ';color:' + (step>=2?'var(--acc)':'var(--muted)') + '">' + L('2. قائمة المشتريات','2. Shopping list') + '</span><span style="font-weight:' + (step>=3?'700':'400') + ';color:' + (step>=3?'var(--acc)':'var(--muted)') + '">' + L('3. المراجعة والموافقة','3. Review & approval') + '</span></div><div style="height:6px;border-radius:999px;background:var(--line);overflow:hidden"><div style="height:100%;width:' + (step===1?33:(step===2?66:100)) + '%;background:var(--acc);transition:width .25s"></div></div></div>';
+    var screenContent = step === 1 ? setupHtml : (step === 2 ? listHtml2 : reviewHtml);
     return head(L('المتسوق الذكي', 'Smart shopper'), 'home') +
       stepBar +
       storesHtml +
-      detailHtml +
       bannerSafe(S.smart.msg, S.smart.msgType) + bannerSafe(S.smart.err, 'err') +
-      '<div style="display:grid;grid-template-columns:repeat(3,1fr);background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:12px">' +
-        '<div style="text-align:center;padding:12px 5px"><div style="font-size:17px;font-weight:900">' + (d2.items || []).length + '</div><div class="muted" style="font-size:10px;margin-top:4px">' + L('صنف في القائمة','Items') + '</div></div>' +
-        '<div style="text-align:center;padding:12px 5px;border-inline-start:1px solid var(--line)"><div style="font-size:17px;font-weight:900">' + compPct + '%</div><div class="muted" style="font-size:10px;margin-top:4px">' + L('اكتمال البيانات','Completion') + '</div></div>' +
-        '<div style="text-align:center;padding:12px 5px;border-inline-start:1px solid var(--line)"><div style="font-size:17px;font-weight:900">' + L('مباشر','Live') + '</div><div class="muted" style="font-size:10px;margin-top:4px">' + L('تجهيز المتجر','Store prep') + '</div></div>' +
-      '</div>' +
-      editorHtml +
-      '<h2>' + L('طلباتي', 'My requests') + '</h2>' + listHtml;
+      screenContent;
   };
 
   X.smartLogin = function () { S.after = 'sl'; S.s = { n: 'login' }; save(); render(); };
   X.ssCat = function (v) { if (!CATS[v]) return; S.smart.d.cat = v; S.smart.err = ''; render(); };
   X.ssStoreOpen = function () { S.smart.storeModal = true; loadSmartStores(); render(); };
   X.ssStoreClose = function () { S.smart.storeModal = false; render(); };
+  X.ssNext = function () { if ((S.smart.step || 1) < 3) { S.smart.step = (S.smart.step || 1) + 1; render(); } };
+  X.ssPrev = function () { if ((S.smart.step || 1) > 1) { S.smart.step = (S.smart.step || 1) - 1; render(); } };
+  X.ssGoStep = function (v) { var n = parseInt(v, 10); if (isNaN(n)) return; S.smart.step = Math.max(1, Math.min(3, n)); render(); };
+  X.ssNewOrder = function () {
+    S.smart.d = { cat: S.smart.d.cat || 'grocery', store: '', storeId: '', addr: S.smart.d.addr || '', addressId: S.smart.d.addressId || '', note: '', area: S.smart.d.area || '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] };
+    S.smart.draftLoaded = false;
+    try { localStorage.removeItem(draftKeySS()); } catch (e) {}
+    S.smart.step = 1;
+    S.smart.viewOrderId = null;
+    S.smart.detailId = null;
+    S.smart.detail = null;
+    S.smart.msg = ''; S.smart.err = '';
+    render();
+  };
   X.ssStorePick = function (v) {
     var s = (S.smart.stores || []).filter(function (x) { return x.id === v; })[0];
     if (!s) return;
@@ -593,8 +654,21 @@
     S.smart.err = '';
     render();
   };
-  X.ssOpen = function (v) { S.smart.detailId = v; S.smart.detail = null; loadSmartDetail(v, true); render(); };
+  X.ssOpen = function (v) { S.smart.detailId = v; S.smart.viewOrderId = v; S.smart.step = 3; S.smart.detail = null; loadSmartDetail(v, true); render(); };
   X.ssDetailClose = function () { S.smart.detailId = null; S.smart.detail = null; render(); };
+  X.ssClarify = async function (v) {
+    var parts = String(v).split(':'); var oid = parts[0], iid = parts[1];
+    if (S.smart.busy) return;
+    var ans = prompt(L('أدخل الإجابة','Enter your answer'));
+    if (ans === null) return;
+    S.smart.busy = true; render();
+    try {
+      await authFetch('/api/account/smart-orders/' + encodeURIComponent(oid) + '/items/' + encodeURIComponent(iid) + '/clarify', { method: 'POST', body: JSON.stringify({ answer: ans }) });
+      S.smart.msg = L('تم تحديث التقدير.','Estimate updated.'); S.smart.msgType = 'ok';
+      await loadSmartDetail(oid, true);
+    } catch (e) { S.smart.err = errSmart(e); }
+    S.smart.busy = false; render();
+  };
   X.ssApproveQuote = async function (v) {
     var parts = String(v).split(':'); var oid = parts[0], qid = parts[1];
     if (S.smart.busy) return;
@@ -763,6 +837,8 @@
       await loadMySmart(true);
       S.smart.step = 3;
       S.smart.viewOrderId = (res && res.order && res.order.id) || null;
+      S.smart.detailId = S.smart.viewOrderId;
+      if (S.smart.viewOrderId) loadSmartDetail(S.smart.viewOrderId, true);
       render();
     } catch (e) {
       S.smart.busy = false; S.smart.err = errSmart(e); render();
@@ -942,10 +1018,9 @@
   var rjOld = V.rj;
   V.rj = function () {
     if (S.role !== 'k' || !P_()) return rjOld ? rjOld() : '';
-    if (!S.smartDrv.loaded && !S.smartDrv.loading) loadDriverSmart(false);
     var legacy = '';
     try { legacy = rjOld ? rjOld() : ''; } catch (e) { legacy = ''; }
-    return driverSmartHtml() + legacy;
+    return legacy;
   };
 
   X.ssDrvRefresh = function () { S.smartDrv.msg = ''; S.smartDrv.err = ''; loadDriverSmart(true); };
@@ -1034,7 +1109,13 @@
       }
       // simple fields
       if (t.id === 'ssPaste') { S.smart.pasteText = t.value; return; }
-      if (t.id === 'ssStore') { S.smart.d.store = t.value; scheduleDraftSS(); }
+      if (t.id === 'ssStore') { S.smart.d.store = t.value; scheduleDraftSS();
+        var q = (t.value || '').trim().toLowerCase();
+        document.querySelectorAll('[data-store-row]').forEach(function (row) {
+          var nm = (row.getAttribute('data-store-name') || '').toLowerCase();
+          row.style.display = (!q || nm.indexOf(q) >= 0) ? '' : 'none';
+        });
+      }
       if (t.id === 'ssAddr') { S.smart.d.addr = t.value; scheduleDraftSS(); }
       if (t.id === 'ssNote') { S.smart.d.note = t.value; scheduleDraftSS(); }
       if (t.id === 'ssBudget') { S.smart.d.budget = t.value; scheduleDraftSS(); }

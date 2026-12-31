@@ -180,7 +180,7 @@ export async function handleSmartApi(request, env, url, path, method) {
       if (!city) city = 'tri';
       // Simple anti-spam cap: max 10 active requests per customer.
       const active = await env.DB.prepare("SELECT COUNT(*) AS n FROM smart_shopper_orders WHERE customer_user_id = ? AND status IN ('new','assigned','quoted','approved','purchased','delivering')").bind(U).first();
-      if (active && Number(active.n) >= 10) return bad('too_many_active');
+      if (active && Number(active.n) >= 30) return bad('too_many_active');
       const urow = await env.DB.prepare('SELECT name, phone FROM users WHERE id = ?').bind(U).first();
       const ts = now();
       const id = 'SS' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();

@@ -7,6 +7,7 @@ import * as BU from '../panel/business.js';
 import * as SM from '../panel/smart.js';
 import * as LO from '../panel/liveops.js';
 import * as SF from '../panel/smartflow.js';
+import * as PE from '../panel/price-engine.js';
 
 const db = new DatabaseSync(':memory:');
 class Stmt {
@@ -30,6 +31,7 @@ await LO.ensureLiveSchema(env);
 await BU.ensureBusinessSchema(env);
 await SM.ensureSmartSchema(env);
 await SF.ensureSmartFlowSchema(env);
+await PE.ensurePriceEngineSchema(env);
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const now = Date.now();

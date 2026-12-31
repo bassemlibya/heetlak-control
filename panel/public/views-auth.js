@@ -104,6 +104,8 @@ function pageBody() {
   if (r.page === 'users') return pageUsers();
   if (r.page === 'settings') return pageSettings();
   if (r.page === 'campaigns') return pageCampaigns();
+  if (r.page === 'finance') return pageFinance();
+  if (r.page === 'support') return pageSupport();
   if (r.page === 'comm') return pageComm();
   if (r.page === 'mail') { S.ui.commTab = S.ui.commTab || 'mailboxes'; loadCommMailboxes(); return pageComm(); }
   return pageDashboard();
@@ -123,6 +125,8 @@ function shell() {
         { key: 'payments', hash: '#/payments', ic: 'card', label: L('المدفوعات', 'Payments') },
         { key: 'paycenter', hash: '#/paycenter', ic: 'card', label: L('مركز الدفع', 'Payment center') },
         { key: 'livemap', hash: '#/livemap', ic: 'pin', label: L('HEETLAK LIVE', 'HEETLAK LIVE') },
+        { key: 'finance', hash: '#/finance', ic: 'card', label: L('المالية', 'Finance') },
+        { key: 'support', hash: '#/support', ic: 'alert', label: L('الدعم', 'Support') },
       ],
     },
     {

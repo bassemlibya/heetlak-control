@@ -6,7 +6,9 @@ import * as BU from './business.js';
 import * as LO from './liveops.js';
 import * as SM from './smart.js';
 import * as SF from './smartflow.js';
+import * as PE from './price-engine.js';
 import * as ME from './merchant.js';
+import * as QD from './quickdesk.js';
 import * as APPCHECK from './appcheck.js';
 
 /* HEETLAK CONTROL — standalone admin web app (Cloudflare Worker + D1).
@@ -204,6 +206,8 @@ async function ensureSchema(env) {
   try { await BU.ensureBusinessSchema(env); } catch (e) { console.error('business schema err', e && e.message); }
   try { await SM.ensureSmartSchema(env); } catch (e) { console.error('smart schema err', e && e.message); }
   try { await SF.ensureSmartFlowSchema(env); } catch (e) { console.error('smartflow schema err', e && e.message); }
+  try { await PE.ensurePriceEngineSchema(env); } catch (e) { console.error('price engine schema err', e && e.message); }
+  try { await QD.ensureQuickDeskSchema(env); } catch (e) { console.error('quickdesk schema err', e && e.message); }
   schemaReady = true;
 }
 async function countAdmins(env) {
@@ -475,6 +479,15 @@ async function handleApi(request, env) {
     return json({ error: 'server_error' }, 500);
   }
 
+  // HEETLAK Quick Desk (Windows cashier assistant) — device + events + idempotent print.
+  try {
+    const qdRes = await QD.handleQuickDeskApi(request, env, url, path, method);
+    if (qdRes) return qdRes;
+  } catch (e) {
+    console.error('quickdesk api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
+
   // Merchant operations API (server-enforced RBAC + order workflow).
   try {
     const merRes = await ME.handleMerchantApi(request, env, url, path, method);
@@ -726,6 +739,7 @@ async function handleApi(request, env) {
     const roles = await ID.activeRoles(env, r.user.id);
     const activeRole = roles.includes('SYSTEM_OWNER') ? 'SYSTEM_OWNER' : roles.find((x) => x !== 'CUSTOMER') || 'CUSTOMER';
     const token = await ID.createSession(env, request, r.user.id, activeRole);
+    if (!token) return json({ error: 'session_limit', detail: 'maximum 3 active sessions' }, 403, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
     return json({ ok: true, user: { id: r.user.id, haomaId: r.user.haoma_id, phone: r.user.phone, name: r.user.name } }, 200, { 'set-cookie': ID.makeSessionCookie(request, token, 30*24*60*60, 'hi_sid', 'None'), 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
   // Public: send OTP
@@ -823,6 +837,22 @@ async function handleApi(request, env) {
       try { await env.DB.prepare('UPDATE push_subscriptions SET revoked_at = ? WHERE user_id = ?').bind(Date.now(), session.userId).run(); } catch (e) {}
     }
     return json({ ok: true }, 200, { 'set-cookie': ID.makeSessionCookie(request, '', 0, 'hi_sid', 'None'), 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  // Session management (restaurant operators limited to 3 active sessions)
+  if (method === 'GET' && path === '/api/auth/sessions') {
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return json({ error: 'unauthorized' }, 401, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    const rows = await ID.listSessions(env, session.userId);
+    return json({ sessions: rows }, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+  }
+  const revokeSessionMatch = path.match(/^\/api\/auth\/sessions\/([^/]+)\/revoke$/);
+  if (method === 'POST' && revokeSessionMatch) {
+    const session = await ID.getIdentitySession(request, env);
+    if (!session) return json({ error: 'unauthorized' }, 401, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    const sid = decodeURIComponent(revokeSessionMatch[1]);
+    const r = await ID.revokeSession(env, session.userId, sid);
+    if (r && r.error) return json({ error: r.error }, 400, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
+    return json({ ok: true }, 200, { 'access-control-allow-origin': corsOrigin(request), 'access-control-allow-credentials': 'true', 'vary': 'origin' });
   }
 
   // Admin-gated: list users
@@ -1200,6 +1230,7 @@ async function handleStatic(request, env) {
   const isCustomerHost = host.startsWith('heetlak.');
   const prefix = isCustomerHost ? '/customer' : '';
   let p = url.pathname;
+  if (p === '/quickdesk' || p === '/cashier' || p === '/quickdesk/') p = '/quickdesk.html';
   if (isCustomerHost && !p.startsWith('/customer')) p = '/customer' + (p === '/' ? '/' : p);
   const isAsset = /\.[a-z0-9]+$/i.test(p) && !p.endsWith('/index.html');
   let res;
@@ -1228,6 +1259,10 @@ export default {
       console.error('heetlak-control error:', err && err.message ? err.message : String(err));
       return json({ error: 'server_error' }, 500);
     }
+  },
+  async scheduled(event, env, ctx) {
+    // Keep the worker warm so customer requests don't hit a 14s cold start.
+    try { await env.DB.prepare('SELECT 1').first(); } catch (e) {}
   },
   async email(message, env, ctx) {
     try {

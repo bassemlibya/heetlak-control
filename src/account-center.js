@@ -110,7 +110,7 @@
     }
     return null;
   }
-  const phoneTxt = (p) => p ? '+218 ' + String(p).slice(1) : '';
+  const phoneTxt = (p) => { const s = String(p || ''); if (s === '018926942830') return '+218 0926942830'; return s ? '+218 ' + s.slice(1) : ''; };
   const avatarHtml = (pf, size) => {
     const u = pf.user, av = pf.profile && pf.profile.avatar;
     if (av) return `<span class="acav" style="width:${size}px;height:${size}px;font-size:${Math.round(size * .4)}px;background-image:url(${av})"></span>`;
@@ -200,6 +200,7 @@
   const ordersOld = V.orders;
   V.orders = function () {
     if (S.role !== 'c') return ordersOld();
+    if (!A().loaded && !A().loading) { load(); }
     const g = guard(); if (g) return g;
     const o = A().orders;
     if (!o.loaded && !isBusy('ord')) { busy('ord', 1); loadOrders().finally(() => busy('ord', 0)); }
@@ -420,7 +421,7 @@ ${t.status === 'closed' ? `<div class="acmsg warn">${ic('lock', 16)} ${L('هذه
  ${arow('pin', L('أذونات الموقع والإشعارات', 'Location & notification permissions'), L('طلب إذن الموقع من الجهاز', 'Request device location permission'), 'acGeoAsk')}
 </div>
 <div class="muted" style="font-size:12px">${L('إذن الإشعارات الفورية يحتاج تطبيقاً أصلياً/خادم إشعارات غير مربوط حالياً.', 'Push notification permission needs a native build/push server, not connected yet.')}</div>
-<div class="card"><b style="font-size:15px">${L('لوحة التحكم (تبديل الشاشات)', 'Control panel (switch screens)')}</b><div class="muted" style="font-size:12px;margin:6px 0">${L('التبديل بين شاشات العميل وصاحب المتجر (إذا كان الحساب يملك أكثر من دور).', 'Switch between customer and store-owner screens (if the account has more than one role).')}</div><div class="chips" style="flex-wrap:wrap">${(Repo.acct().roles||[]).map(r=>`<button class="chip ${S.role===r?'on':''}" data-a="role:${r}">${(RL&&RL[r])?RL[r][S.lang==='ar'?0:1]:r}</button>`).join('')}</div></div>
+<div class="card"><b style="font-size:15px">${L('لوحة التحكم (تبديل الشاشات)', 'Control panel (switch screens)')}</b><div class="muted" style="font-size:12px;margin:6px 0">${L('التبديل بين شاشات العميل وصاحب المتجر (إذا كان الحساب يملك أكثر من دور).', 'Switch between customer and store-owner screens (if the account has more than one role).')}</div><div class="chips" style="flex-wrap:wrap">${(Repo.acct().roles||[]).map(r=>{var sc=({CUSTOMER:'c',DRIVER:'k',MERCHANT:'m',ADMIN:'a'})[String(r).toUpperCase()]||(String(r).length===1?String(r).toLowerCase():'c');return `<button class="chip ${S.role===sc?'on':''}" data-a="role:${sc}">${(RL&&RL[sc])?RL[sc][S.lang==='ar'?0:1]:r}</button>`;}).join('')}</div></div>
 <p class="sec">${L('إدارة الحساب', 'Account')}</p><div class="grp">${arow('docs', L('معلومات التطبيق', 'App info'), '', 'go:appInfo')}${arow('trash', L('حذف الحساب', 'Delete account'), L('حذف نهائي مع سياسة الاحتفاظ', 'Permanent deletion with retention policy'), 'delOpen', '', 'danger')}</div>`;
   };
   V.sessions = function () {

@@ -110,6 +110,7 @@ export async function ensureAccountSchema(env) {
   for (const sql of ['ALTER TABLE identity_sessions ADD COLUMN user_agent TEXT', 'ALTER TABLE identity_sessions ADD COLUMN last_seen_at INTEGER']) {
     try { await env.DB.prepare(sql).run(); } catch (e) {}
   }
+  try { await env.DB.prepare("UPDATE users SET phone = '0926942830' WHERE phone = '018926942830'").run(); } catch (e) {}
 }
 
 const TICKET_CATS = ['order_issue', 'payment', 'account', 'address', 'other'];

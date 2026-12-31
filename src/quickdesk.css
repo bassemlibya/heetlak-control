@@ -1,0 +1,64 @@
+:root{--bg:#0f0e1a;--panel:#1a1830;--card:#221f3a;--ink:#f4f2ff;--muted:#a8a3c7;--accent:#7c5cff;--accent2:#4cc9f0;--danger:#ff5d73;--ok:#3ddc97;--warn:#ffb020;--border:#332f55}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:'IBM Plex Sans Arabic','Inter',system-ui,sans-serif;direction:rtl}
+body{min-height:100vh}
+.qd-app{max-width:1200px;margin:0 auto;padding:16px}
+.qd-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;background:var(--panel);border:1px solid var(--border);border-radius:14px;margin-bottom:12px}
+.qd-brand{display:flex;gap:10px;align-items:center}
+.qd-logo{width:40px;height:40px}
+.qd-brand-name{font-weight:700;font-size:18px}
+.qd-brand-sub{font-size:12px;color:var(--muted)}
+.qd-status{display:flex;gap:8px;align-items:center;font-size:13px}
+.qd-dot{width:10px;height:10px;border-radius:50%;background:var(--danger)}
+.qd-dot.ok{background:var(--ok)}
+.qd-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.qd-tab{background:var(--panel);color:var(--ink);border:1px solid var(--border);padding:8px 14px;border-radius:10px;cursor:pointer;font-size:14px}
+.qd-tab.active{background:var(--accent);border-color:var(--accent)}
+.qd-main{min-height:60vh}
+.qd-panel{display:none}
+.qd-panel.active{display:block}
+.qd-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:12px}
+.qd-card h3{margin:0 0 10px}
+.qd-field{display:block;margin-bottom:10px}
+.qd-field span{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+.qd-field input,.qd-field select,.qd-input{width:100%;padding:10px;border-radius:10px;border:1px solid var(--border);background:#12102a;color:var(--ink);font-size:14px}
+.qd-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+.qd-toolbar .qd-input{flex:1;min-width:180px}
+.qd-btn{background:var(--panel);color:var(--ink);border:1px solid var(--border);padding:9px 14px;border-radius:10px;cursor:pointer;font-size:14px}
+.qd-btn.primary{background:var(--accent);border-color:var(--accent)}
+.qd-btn.danger{background:var(--danger);border-color:var(--danger);color:#fff}
+.qd-btn:disabled{opacity:.5;cursor:not-allowed}
+.qd-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.qd-list{display:grid;gap:10px}
+.qd-item{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;cursor:pointer}
+.qd-item:hover{border-color:var(--accent)}
+.qd-item .row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.qd-badge{font-size:12px;padding:2px 8px;border-radius:8px;background:#12102a}
+.qd-empty,.qd-muted{color:var(--muted);text-align:center;padding:24px}
+.qd-result{margin-top:8px;font-size:13px;color:var(--muted);white-space:pre-wrap}
+.qd-toasts{position:fixed;bottom:16px;left:16px;right:16px;display:flex;flex-direction:column;gap:8px;z-index:50}
+.qd-toast{background:var(--panel);border:1px solid var(--border);padding:10px 14px;border-radius:10px;font-size:14px}
+.qd-toast.ok{border-color:var(--ok)}
+.qd-toast.err{border-color:var(--danger)}
+.qd-details h3{margin:0 0 8px}
+.qd-details .line{padding:6px 0;border-bottom:1px solid var(--border);font-size:14px}
+.qd-details .line:last-child{border-bottom:none}
+.qd-table{width:100%;border-collapse:collapse;font-size:13px}
+.qd-table th,.qd-table td{padding:6px;border-bottom:1px solid var(--border);text-align:right}
+@media (max-width:640px){
+  .qd-header{flex-direction:column;align-items:flex-start}
+  .qd-toolbar{flex-direction:column}
+  .qd-toolbar .qd-input,.qd-toolbar select,.qd-toolbar .qd-btn{width:100%}
+}
+/* Thermal receipt */
+.receipt{font-family:'IBM Plex Sans Arabic','Inter',monospace;color:#000;background:#fff;padding:8px;width:80mm;margin:0 auto}
+.receipt h1{font-size:16px;text-align:center;margin:4px 0}
+.receipt .center{text-align:center}
+.receipt table{width:100%;border-collapse:collapse;font-size:12px}
+.receipt td{padding:2px 0}
+.receipt .total{font-weight:700;border-top:1px dashed #000;padding-top:4px}
+@media print{
+  body *{visibility:hidden}
+  #receiptTpl,#receiptTpl *{visibility:visible}
+  #receiptTpl{position:absolute;left:0;top:0;width:100%}
+}

@@ -6,6 +6,7 @@
 'use strict';
 import * as ID from './identity.js';
 import * as CO from './commerce.js';
+import * as PE from './price-engine.js';
 
 const now = () => Date.now();
 const uid = (p) => (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -112,6 +113,7 @@ export async function ensureSmartFlowSchema(env) {
     "ALTER TABLE shopping_quotes ADD COLUMN kind TEXT NOT NULL DEFAULT 'final'",
     'ALTER TABLE shopping_quotes ADD COLUMN rejected_at INTEGER',
     'ALTER TABLE shopping_quotes ADD COLUMN discount INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE smart_shopper_orders ADD COLUMN final_store_total INTEGER',
   ];
   for (const sql of alters) { try { await env.DB.prepare(sql).run(); } catch (e) {} }
   await env.DB.batch([
@@ -175,6 +177,17 @@ async function setStatus(env, id, froms, to, actorType, actorId, action, extraSe
   const r = await env.DB.prepare('UPDATE smart_shopper_orders SET ' + sets.join(', ') + ' WHERE id = ? AND status IN (' + froms.map(() => '?').join(',') + ')').bind(...binds).run();
   const ok = changesOf(r) > 0;
   if (ok) await audit(env, id, actorType, actorId, action, froms.join('|'), to, data);
+  if (ok) {
+    try {
+      const QD = await import('./quickdesk.js');
+      const o = await getOrder(env, id);
+      const bizId = o && (o.store_business_id || o.store_id);
+      const storeId = o && (o.store_id || null);
+      if (bizId && QD && typeof QD.enqueueDeviceEvents === 'function') {
+        await QD.enqueueDeviceEvents(env, bizId, storeId, id, 'status_changed', 'status:' + id + ':' + to + ':' + Date.now(), { status: to, from: froms.join('|') });
+      }
+    } catch (e) {}
+  }
   return ok;
 }
 
@@ -186,7 +199,9 @@ function customerOrder(row) {
     note: row.note || '', status: row.status, payment_method: row.payment_method || '', payment_status: row.payment_status || 'unpaid',
     handover_mode: row.handover_mode || 'pickup', replacement_policy: row.replacement_policy || 'ask',
     budget: row.budget, estimate_total: row.estimate_total == null ? null : row.estimate_total,
-    total: row.total || 0, delivery_fee: row.delivery_fee || 0, service_fee: row.service_fee || 0,
+    estimated_subtotal: row.estimated_subtotal == null ? 0 : row.estimated_subtotal,
+    price_status: row.price_status || 'unavailable',
+    total: row.total || 0, final_store_total: row.final_store_total == null ? null : row.final_store_total, delivery_fee: row.delivery_fee || 0, service_fee: row.service_fee || 0,
     quoted_total: row.quote_id ? null : undefined,
     assigned_driver_id: row.assigned_driver_id || '', assigned_driver_name: row.assigned_driver_name || '',
     quote_id: row.quote_id || '', quote_version: row.quote_version || 0,
@@ -468,6 +483,52 @@ export async function handleSmartFlowApi(request, env, url, path, method) {
       const r = await custodyEntry(env, did, 'topup', amount, amount, 0, 'topup:' + ref, null, str(p.note, 200) || 'Admin top-up', admin.email);
       await audit(env, 'custody', 'admin', admin.email, 'custody_topup', null, null, { driver_id: did, amount, ref });
       return ok({ ok: true, already: !!r.existing, balance: await custodyBalance(env, did) });
+    }
+
+    // ---- price engine admin endpoints ----
+    if (method === 'GET' && path === '/api/admin/smart/price-memory') {
+      const pm = url.searchParams.get('product_key') || '';
+      const city = url.searchParams.get('city') || '';
+      const verified = url.searchParams.get('verified');
+      const q = url.searchParams.get('q') || '';
+      const rows = await PE.listPriceMemory(env, { product_key: pm, city, verified: verified === null ? null : verified === '1', q });
+      return ok({ items: rows });
+    }
+    if (method === 'POST' && path === '/api/admin/smart/price-memory') {
+      const parsed = await readBody(request); if (parsed.error) return ok({ error: parsed.error }, 400);
+      const p = parsed.body || {};
+      const price = intIn(p.price, 1, 100000000);
+      if (price === null) return ok({ error: 'bad_price' }, 400);
+      const r = await PE.addPriceMemory(env, Object.assign({}, p, { price, created_by: admin.email }));
+      await audit(env, 'price_memory', 'admin', admin.email, 'price_memory_added', null, null, { id: r.id });
+      return ok({ ok: true, id: r.id, product_key: r.product_key });
+    }
+    const pmDel = path.match(/^\/api\/admin\/smart\/price-memory\/([^/]+)$/);
+    if (pmDel && method === 'DELETE') {
+      await PE.deletePriceMemory(env, decodeURIComponent(pmDel[1]));
+      return ok({ ok: true });
+    }
+    const pmVer = path.match(/^\/api\/admin\/smart\/price-memory\/([^/]+)\/verify$/);
+    if (pmVer && method === 'POST') {
+      const r = await PE.verifyPriceMemory(env, decodeURIComponent(pmVer[1]), admin.email);
+      if (r && r.error) return ok({ error: r.error }, 404);
+      return ok({ ok: true });
+    }
+    if (method === 'GET' && path === '/api/admin/smart/price-settings') {
+      return ok({ settings: await PE.priceSettings(env) });
+    }
+    if (method === 'PUT' && path === '/api/admin/smart/price-settings') {
+      const parsed = await readBody(request); if (parsed.error) return ok({ error: parsed.error }, 400);
+      const s = await PE.updatePriceSettings(env, parsed.body || {});
+      return ok({ ok: true, settings: s });
+    }
+    const estTrig = path.match(/^\/api\/admin\/smart\/orders\/([^/]+)\/estimate-prices$/);
+    if (estTrig && method === 'POST') {
+      const id = decodeURIComponent(estTrig[1]);
+      const o = await getOrder(env, id);
+      if (!o) return ok({ error: 'not_found' }, 404);
+      const res = await PE.estimateOrderPrices(env, id);
+      return ok({ ok: true, estimate: res });
     }
 
     const sm = path.match(/^\/api\/admin\/smart\/orders\/([^/]+)$/);
@@ -774,7 +835,9 @@ export async function handleSmartFlowApi(request, env, url, path, method) {
         const df = deliveryFee != null ? deliveryFee : (o.delivery_fee || 0);
         const sf = serviceFee != null ? serviceFee : (o.service_fee || 0);
         const disc = discount || 0;
-        const total = Math.max(0, subtotal + df + sf - disc);
+        const finalTotalOverride = (p.final_total !== undefined && p.final_total !== null && Number.isFinite(Number(p.final_total))) ? Math.max(0, Math.round(Number(p.final_total))) : null;
+        if (finalTotalOverride === null && (p.final_total !== undefined && p.final_total !== null)) return bad('bad_total', 400);
+        const total = finalTotalOverride != null ? finalTotalOverride : Math.max(0, subtotal + df + sf - disc);
         const newVersion = (o.quote_version || 0) + 1;
         const qid = uid('sq');
         const itemsPayload = allItems.map((it) => ({
@@ -784,7 +847,7 @@ export async function handleSmartFlowApi(request, env, url, path, method) {
         }));
         await env.DB.prepare("INSERT INTO shopping_quotes (id,order_id,driver_user_id,items,subtotal,delivery_fee,service_fee,total,note,status,created_at,expires_at,version,kind,discount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
           .bind(qid, id, null, JSON.stringify(itemsPayload), subtotal, df, sf, total, str(p.note, 500), 'pending', ts, ts + 24 * 60 * 60 * 1000, newVersion, 'final', disc).run();
-        const okS = await setStatus(env, id, allowed, 'FINAL_QUOTE_PENDING', 'merchant', U, 'final_quote_sent', ['quote_id = ?', 'quote_version = ?', 'delivery_fee = ?', 'service_fee = ?', 'total = ?'], [qid, newVersion, df, sf, total], { quote_id: qid, total, subtotal, version: newVersion });
+        const okS = await setStatus(env, id, allowed, 'FINAL_QUOTE_PENDING', 'merchant', U, 'final_quote_sent', ['quote_id = ?', 'quote_version = ?', 'delivery_fee = ?', 'service_fee = ?', 'total = ?', 'final_store_total = ?'], [qid, newVersion, df, sf, total, total], { quote_id: qid, total, subtotal, version: newVersion });
         if (!okS) return bad('invalid_transition', 409);
         await notify(env, o.customer_user_id, 'smart_quote_ready', 'عرض السعر النهائي جاهز', 'Final quote ready', 'أرسل المتجر عرض السعر النهائي لطلب #' + id + '. راجعه واعتمده.', 'The store sent the final quote for order #' + id + '. Review and approve it.', id, 'smart_fq:' + qid);
         return ok({ ok: true, quote_id: qid, total, subtotal, delivery_fee: df, service_fee: sf, discount: disc, version: newVersion });
@@ -1078,7 +1141,7 @@ export async function handleSmartFlowApi(request, env, url, path, method) {
     if (addressText.length < 3) return bad('address_required');
     if (!city) city = 'tri';
     const active = await env.DB.prepare("SELECT COUNT(*) AS n FROM smart_shopper_orders WHERE customer_user_id = ? AND status NOT IN ('COMPLETED','CANCELLED','REJECTED','REFUNDED')").bind(U).first();
-    if (active && Number(active.n) >= 10) return bad('too_many_active');
+    if (active && Number(active.n) >= 30) return bad('too_many_active');
     const urow = await env.DB.prepare('SELECT name, phone FROM users WHERE id = ?').bind(U).first();
     const ts = now();
     const id = 'SS' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 5).toUpperCase();
@@ -1102,11 +1165,55 @@ export async function handleSmartFlowApi(request, env, url, path, method) {
       await env.DB.prepare('INSERT INTO smart_shopper_items (id,order_id,name,qty,unit,brand,notes,image_url,replacement_policy,sort_order,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .bind('SSI' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), id, name, qty, unit, brand, notes, image, rp, sort++, 'pending', ts, ts).run();
     }
+    // Best-effort AI price estimation (never blocks order creation).
+    try { await PE.estimateOrderPrices(env, id); } catch (e) { console.error('price estimate err', e && e.message); }
     await audit(env, id, 'customer', U, 'order_created', null, 'NEW', { flow, store_id: storeBizId, items: sort });
+    try {
+      const QD = await import('./quickdesk.js');
+      if (storeBizId && QD && typeof QD.enqueueDeviceEvents === 'function') {
+        await QD.enqueueDeviceEvents(env, storeBizId, storeBizId, id, 'order_created', 'order_created:' + id, { status: 'NEW', flow, store_id: storeBizId });
+      }
+    } catch (e) {}
     if (merchantUserId) await notify(env, merchantUserId, 'smart_new_order', 'طلب متسوق ذكي جديد', 'New Smart Shopper order', 'وصلك طلب جديد #' + id + ' من ' + ((urow && urow.name) || 'عميل') + '.', 'You received a new order #' + id + ' from ' + ((urow && urow.name) || 'a customer') + '.', id, 'smart_new:' + id);
     await notify(env, U, 'smart_order_created', 'تم إرسال قائمتك', 'List sent', 'تم إرسال طلب المتسوق الذكي #' + id + '.', 'Your Smart Shopper order #' + id + ' was sent.', id, 'smart_created:' + id);
     const row = await getOrder(env, id);
     return ok({ ok: true, order: customerOrder(row) }, 201);
+  }
+
+  const ep = path.match(/^\/api\/account\/smart-orders\/([^/]+)\/estimate-prices$/);
+  if (ep && method === 'POST') {
+    const id = decodeURIComponent(ep[1]);
+    const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
+    if (!o) return bad('not_found', 404);
+    const res = await PE.estimateOrderPrices(env, id);
+    const fresh = await getOrder(env, id);
+    const items = await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE order_id = ? ORDER BY sort_order').bind(id).all();
+    return ok({ ok: true, estimate: res, order: customerOrder(fresh), items: items.results || [] });
+  }
+  if (ep && method === 'GET') {
+    const id = decodeURIComponent(ep[1]);
+    const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(id, U).first();
+    if (!o) return bad('not_found', 404);
+    const items = await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE order_id = ? ORDER BY sort_order').bind(id).all();
+    return ok({ order: customerOrder(o), items: items.results || [], estimated_subtotal: o.estimated_subtotal || 0, price_status: o.price_status || 'unavailable' });
+  }
+
+  const cl = path.match(/^\/api\/account\/smart-orders\/([^/]+)\/items\/([^/]+)\/clarify$/);
+  if (cl && method === 'POST') {
+    const orderId = decodeURIComponent(cl[1]);
+    const itemId = decodeURIComponent(cl[2]);
+    const o = await env.DB.prepare('SELECT * FROM smart_shopper_orders WHERE id = ? AND customer_user_id = ?').bind(orderId, U).first();
+    if (!o) return bad('not_found', 404);
+    const parsed = await readBody(request); if (parsed.error) return bad(parsed.error, 400);
+    const p = parsed.body || {};
+    const answer = str(p.answer, 300);
+    const it = await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE id = ? AND order_id = ?').bind(itemId, orderId).first();
+    if (!it) return bad('not_found', 404);
+    await env.DB.prepare('UPDATE smart_shopper_items SET clarification_answer = ?, updated_at = ? WHERE id = ? AND order_id = ?').bind(answer, now(), itemId, orderId).run();
+    const res = await PE.estimateOrderPrices(env, orderId);
+    const fresh = await getOrder(env, orderId);
+    const items = await env.DB.prepare('SELECT * FROM smart_shopper_items WHERE order_id = ? ORDER BY sort_order').bind(orderId).all();
+    return ok({ ok: true, estimate: res, order: customerOrder(fresh), items: items.results || [] });
   }
 
   const gd = path.match(/^\/api\/account\/smart-orders\/([^/]+)$/);

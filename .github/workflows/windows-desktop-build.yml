@@ -1,0 +1,29 @@
+name: Windows Desktop Build
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run desktop unit tests
+        run: python -m unittest tests.test_desktop_core tests.test_desktop_services tests.test_desktop_printing
+      - name: Build four EXEs
+        shell: cmd
+        run: scripts\build_windows_desktop.bat
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "installer\HEETLAK-Desk-Suite.iss"'
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: heetlak-windows-desktop
+          path: |
+            dist/windows/*.exe
+            dist/windows/installer/*.exe

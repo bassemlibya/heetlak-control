@@ -385,7 +385,21 @@ async function changePassword(env, session, currentPassword, newPassword) {
   return { ok: true };
 }
 
+async function isRestaurantOperator(env, userId) {
+  try {
+    const roles = await activeRoles(env, userId);
+    return Array.isArray(roles) && roles.includes('RESTAURANT_OWNER');
+  } catch (e) { return false; }
+}
+
 async function createSession(env, request, userId, activeRole) {
+  // Restaurant operators are limited to 3 concurrent active sessions.
+  if (await isRestaurantOperator(env, userId)) {
+    try {
+      const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM identity_sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?').bind(userId, now()).first();
+      if (Number(c && c.n) >= 3) return null;
+    } catch (e) {}
+  }
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
   const th = await sha256(token);
   let ua = '';
@@ -398,6 +412,20 @@ async function createSession(env, request, userId, activeRole) {
       .bind(th, userId, activeRole || 'CUSTOMER', now(), now() + SESSION_TTL).run();
   }
   return token;
+}
+
+async function listSessions(env, userId) {
+  try {
+    const r = await env.DB.prepare('SELECT token_hash, user_agent, created_at, last_seen_at, expires_at, active_role FROM identity_sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC').bind(userId, now()).all();
+    return (r.results || []).map((x) => ({ id: x.token_hash, user_agent: x.user_agent || '', created_at: x.created_at, last_seen_at: x.last_seen_at, expires_at: x.expires_at, active_role: x.active_role || 'CUSTOMER' }));
+  } catch (e) { return []; }
+}
+
+async function revokeSession(env, userId, sessionId) {
+  try {
+    await env.DB.prepare('UPDATE identity_sessions SET revoked_at = ? WHERE user_id = ? AND token_hash = ?').bind(now(), userId, sessionId).run();
+    return { ok: true };
+  } catch (e) { return { error: 'server_error' }; }
 }
 
 function toIntlPhone(phone) {
@@ -947,7 +975,7 @@ export {
   ROLES, PERMISSIONS, ROLE_PERMS, throttleCheck, throttleFail, throttleClear,
   ensureIdentitySchema, getIdentitySession, createSession, makeSessionCookie, getCookie,
   register, login, sendOtp, verifyOtp, me, switchRole, listUsers, getUser, setUserRole,
-  revokeSessions, activeRoles, userPermissions, hasPermission, identityAudit, haomaId,
+  revokeSessions, revokeSession, listSessions, activeRoles, userPermissions, hasPermission, identityAudit, haomaId,
   ensureRole, listBusinesses, getBusiness, createBusiness, updateBusiness,
   listStores, createStore, updateStore,
   listMembers, addMember, updateMember, removeMember,

@@ -22,10 +22,11 @@ const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/scrip
 for (const code of inline) {
   new vm.Script(code, { filename: 'index.html#inline-script' });
 }
-for (const file of ['native.js']) {
-  if (existsSync(path.join(out, file))) {
-    new vm.Script(await readFile(path.join(out, file), 'utf8'), { filename: file });
-  }
+// Every shipped classic script must parse and must not contain remote script tags.
+for (const name of await readdir(out)) {
+  if (!name.endsWith('.js')) continue;
+  const code = await readFile(path.join(out, name), 'utf8');
+  new vm.Script(code, { filename: name });
 }
 
 // Native builds must not depend on the network.

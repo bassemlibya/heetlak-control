@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>HAOMA Quick Desk</title>
+  <meta name="theme-color" content="#161327">
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="quickdesk.css">
+</head>
+<body>
+  <div id="app" class="qd-app">
+    <header class="qd-header">
+      <div class="qd-brand">
+        <svg class="qd-logo" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="#7c5cff"/><text x="20" y="25" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">QD</text></svg>
+        <div>
+          <div class="qd-brand-name">HAOMA Quick Desk</div>
+          <div class="qd-brand-sub">HEETLAK / HAOMA - مكتب التحضير</div>
+        </div>
+      </div>
+      <div class="qd-status" id="connStatus">
+        <span class="qd-dot" id="connDot"></span>
+        <span id="connText">غير متصل</span>
+      </div>
+    </header>
+
+    <nav class="qd-tabs" role="tablist" aria-label="التنقل">
+      <button class="qd-tab active" data-tab="orders">الطلبات</button>
+      <button class="qd-tab" data-tab="details">تفاصيل الطلب</button>
+      <button class="qd-tab" data-tab="print">الطباعة</button>
+      <button class="qd-tab" data-tab="device">حالة الجهاز</button>
+      <button class="qd-tab" data-tab="register">تفعيل الجهاز</button>
+    </nav>
+
+    <main class="qd-main">
+      <section class="qd-panel" id="panel-register">
+        <h2>تفعيل الجهاز</h2>
+        <p class="qd-muted">أدخل رمز الجهاز (device token) الذي منحك إياه المسؤول، أو سجّل جهازاً جديداً (يتطلب جلسة مسؤول).</p>
+        <div class="qd-card">
+          <h3>تفعيل برمز جهاز</h3>
+          <label class="qd-field"><span>رمز الجهاز</span><input id="devTokenInput" type="password" placeholder="ألصق رمز الجهاز هنا" autocomplete="off"></label>
+          <div class="qd-actions">
+            <button id="btnActivate" class="qd-btn primary">تفعيل</button>
+            <button id="btnClearDevice" class="qd-btn danger">مسح التفعيل</button>
+          </div>
+        </div>
+        <div class="qd-card">
+          <h3>تسجيل جهاز جديد (مسؤول)</h3>
+          <label class="qd-field"><span>معرّف النشاط (business_id)</span><input id="regBiz" placeholder="biz1"></label>
+          <label class="qd-field"><span>معرّف المتجر (store_id اختياري)</span><input id="regStore"></label>
+          <label class="qd-field"><span>اسم الجهاز</span><input id="regName" placeholder="Quick Desk 1"></label>
+          <label class="qd-field"><span>المنصة</span><select id="regPlatform"><option value="windows">Windows</option><option value="android">Android</option><option value="ios">iOS</option></select></label>
+          <div class="qd-actions">
+            <button id="btnRegister" class="qd-btn primary">تسجيل</button>
+          </div>
+          <div id="regResult" class="qd-result"></div>
+        </div>
+      </section>
+
+      <section class="qd-panel active" id="panel-orders">
+        <div class="qd-toolbar">
+          <input id="orderSearch" class="qd-input" type="search" placeholder="بحث (رقم الطلب، العميل)…">
+          <select id="statusFilter">
+            <option value="">كل الحالات</option>
+            <option value="NEW">جديد</option>
+            <option value="ACCEPTED">مقبول</option>
+            <option value="PREPARING">قيد التحضير</option>
+            <option value="READY">جاهز</option>
+            <option value="PICKED_UP">تم الاستلام</option>
+            <option value="DELIVERED">تم التسليم</option>
+            <option value="CANCELLED">ملغى</option>
+          </select>
+          <button id="btnRefreshOrders" class="qd-btn">تحديث</button>
+        </div>
+        <div id="ordersEmpty" class="qd-empty">لا توجد طلبات.</div>
+        <div id="ordersList" class="qd-list"></div>
+      </section>
+
+      <section class="qd-panel" id="panel-details">
+        <div id="detailsEmpty" class="qd-empty">اختر طلباً من قائمة الطلبات.</div>
+        <div id="detailsContent" class="qd-details" hidden></div>
+      </section>
+
+      <section class="qd-panel" id="panel-print">
+        <h2>سجل الطباعة</h2>
+        <p class="qd-muted">الطباعة idempotent: إعادة المحاولة بنفس المفتاح لا تنشئ سجلاً مكرراً.</p>
+        <div id="printHistory" class="qd-list"></div>
+        <div id="printActions" class="qd-actions"></div>
+      </section>
+
+      <section class="qd-panel" id="panel-device">
+        <h2>حالة الجهاز</h2>
+        <div id="deviceStatus" class="qd-card"></div>
+        <div class="qd-actions">
+          <button id="btnHeartbeat" class="qd-btn">إرسال Heartbeat</button>
+          <button id="btnRevokeSelf" class="qd-btn danger">قطع الاتصال (محلي)</button>
+        </div>
+      </section>
+    </main>
+
+    <div id="toasts" class="qd-toasts" aria-live="polite"></div>
+  </div>
+
+  <div id="receiptTpl" class="receipt" hidden></div>
+
+  <script src="quickdesk.js" defer></script>
+</body>
+</html>

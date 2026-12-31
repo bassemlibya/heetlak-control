@@ -112,6 +112,7 @@
           h += '<div class="card" style="padding:8px;display:flex;flex-direction:column;gap:6px">' +
             '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:13px">' + esc(it.name) + '</b><span class="muted" style="font-size:11px">' + esc(it.qty) + ' ' + esc(unitLbl(it.unit)) + '</span></div>' +
             (it.notes ? '<div class="muted" style="font-size:11px">' + esc(it.notes) + '</div>' : '') +
+            (it.estimated_unit_price != null ? '<div class="muted" style="font-size:11px;color:var(--acc)">' + L('سعر تقديري','Estimated price') + ': ' + esc(it.estimated_unit_price) + ' · ' + L('الإجمالي التقديري','Estimated total') + ': ' + esc(it.estimated_line_total) + '</div>' : '') +
             (it.image_url ? '<img src="' + esc(it.image_url) + '" alt="" style="max-width:90px;max-height:90px;border-radius:10px;object-fit:cover">' : '') +
             '<div class="row" style="gap:6px;flex-wrap:wrap">' +
               '<select class="f2" data-ms-avail="' + esc(it.id) + '" style="flex:1;min-width:100px">' +
@@ -152,7 +153,8 @@
         if (o.status === 'ACCEPTED' && !isPh) btns += b(L('بدء التجهيز', 'Start picking'), 'picking-start', 'p');
         if (o.status === 'PREPARING' && !isPh) btns += b(L('إرجاع السلة للمراجعة', 'Basket returned'), 'basket-returned', 'p');
         if (['ACCEPTED', 'PREPARING', 'CASHIER_REVIEW'].includes(o.status) && !isPh) {
-          btns += '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':80mm">' + L('طباعة 80mm', 'Print 80mm') + '</button>' +
+          btns += '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':58mm">' + L('طباعة 58mm', 'Print 58mm') + '</button>' +
+            '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':80mm">' + L('طباعة 80mm', 'Print 80mm') + '</button>' +
             '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':88mm">' + L('88mm', '88mm') + '</button>' +
             '<button class="btn sm" data-a="msPrint:' + esc(o.id) + ':a4">' + L('A4', 'A4') + '</button>';
         }
@@ -161,6 +163,7 @@
             '<input class="num" id="msDf" type="number" min="0" step="1" placeholder="' + esc(L('توصيل', 'Delivery')) + '" style="width:88px">' +
             '<input class="num" id="msSf" type="number" min="0" step="1" placeholder="' + esc(L('خدمة', 'Service')) + '" style="width:82px">' +
             '<input class="num" id="msDisc" type="number" min="0" step="1" placeholder="' + esc(L('خصم', 'Discount')) + '" style="width:78px">' +
+            '<input class="num" id="msFinalTotal" type="number" min="0" step="1" placeholder="' + esc(L('الإجمالي الفعلي', 'Final total')) + '" style="width:110px">' +
             '<button class="btn sm p" data-a="msQuoteFinal:' + esc(o.id) + '">' + esc(L('إرسال السعر النهائي', 'Send final quote')) + '</button></div>';
         }
         if (o.status === 'PAYMENT_CONFIRMED') btns += b(L('تجهيز للاستلام/الإسناد', 'Mark ready'), 'ready', 'p');
@@ -196,7 +199,7 @@
     return 'https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=' + encodeURIComponent(text);
   }
   function printTemplate(format, o, its) {
-    var w = (format === '80mm') ? '80mm' : (format === '88mm') ? '88mm' : '210mm';
+    var w = (format === '58mm') ? '58mm' : (format === '80mm') ? '80mm' : (format === '88mm') ? '88mm' : '210mm';
     var css = '@page{margin:4mm}' +
       'body{font-family:"IBM Plex Sans Arabic",Arial,sans-serif;margin:0;padding:6px;width:' + w + ';direction:rtl;font-size:' + (format === 'a4' ? '12px' : '11px') + ';color:#111}' +
       'h1{font-size:15px;text-align:center;margin:2px 0 6px} .c{text-align:center} .muted{color:#555;font-size:10px;text-align:center}' +
@@ -212,11 +215,12 @@
       '<div class="muted">' + esc(L('قائمة تجهيز وليست فاتورة بيع نهائية', 'Picking list — not a final sales invoice')) + '</div>' +
       '<div class="qr"><img src="' + qrUrl(qrData) + '" alt="QR"><div style="font-size:10px" dir="ltr">' + esc(o.id) + '</div></div>' +
       '<div class="row2"><span><b>' + esc(L('المتجر', 'Store')) + ':</b> ' + esc(o.store_name || '') + '</span><span><b>' + esc(L('الطلب', 'Order')) + ':</b> <span dir="ltr">' + esc(o.id) + '</span></span></div>' +
-      '<div class="row2"><span><b>' + esc(L('التاريخ', 'Date')) + ':</b> ' + esc(new Date().toLocaleString()) + '</span><span><b>' + esc(L('العميل', 'Customer')) + ':</b> ' + esc(o.customer_name || '') + '</span></div>' +
+      '<div class="row2"><span><b>' + esc(L('التاريخ', 'Date')) + ':</b> ' + esc(new Date().toLocaleString()) + '</span><span><b>' + esc(L('العميل', 'Customer')) + ':</b> ' + esc(o.customer_name || '') + (o.customer_phone ? ' · ' + esc(o.customer_phone) : '') + '</span></div>' +
       (o.address_text ? '<div class="row2"><span><b>' + esc(L('العنوان', 'Address')) + ':</b> ' + esc(o.address_text) + '</span></div>' : '') +
       (o.note ? '<div class="row2"><span><b>' + esc(L('ملاحظات العميل', 'Customer notes')) + ':</b> ' + esc(o.note) + '</span></div>' : '') +
       '<table><thead><tr><th>#</th><th>' + esc(L('الصنف', 'Item')) + '</th><th>' + esc(L('الكمية', 'Qty')) + '</th><th>' + esc(L('الوحدة', 'Unit')) + '</th><th>' + esc(L('✓', '✓')) + '</th><th>' + esc(L('ناقص/بديل', 'Missing/Substitute')) + '</th></tr></thead><tbody>' + rows + '</tbody></table>' +
       '<div class="note">' + esc(L('ملاحظات العامل', 'Worker notes')) + ':</div>' +
+      (o.estimated_subtotal ? '<div class="row2"><span><b>' + esc(L('الإجمالي التقديري', 'Estimated subtotal')) + ':</b> ' + esc(o.estimated_subtotal) + ' ' + esc(L('د.ل', 'LYD')) + ' — ' + esc(L('تقديري وليس فاتورة نهائية', 'estimate, not a final invoice')) + '</span></div>' : '') +
       '<div class="note">' + esc(L('مراجعة الكاشير', 'Cashier review')) + ':</div>' +
       '<div class="muted" style="margin-top:6px">' + esc(L('عامل التجهيز يستلم هذه الورقة فقط — الكاشير وحده يحدّث النظام.', 'The picker receives this paper only — the cashier is the only one who updates the system.')) + '</div>' +
       '</body></html>';
@@ -291,7 +295,9 @@
       if (qt && qt.value !== '') o.actual_qty = Number(qt.value) || 0;
       return o;
     });
+    var ft = numVal('msFinalTotal', null);
     var body = { items: items, delivery_fee: numVal('msDf', 0), service_fee: numVal('msSf', 0), discount: numVal('msDisc', 0) };
+    if (ft != null) body.final_total = ft;
     act(oid, 'quote', body);
   };
   X.msQuote = X.msQuoteFinal;

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var S_ = S;
-  S.live = { loaded: false, loading: false, err: '', cfg: null, addrs: null, addrsLoading: false };
+  S.live = { loaded: false, loading: false, err: '', cfg: null, addrs: null, addrsLoading: false, loadingStarted: 0 };
   S.liveAddrId = S.liveAddrId || null;
   S.notifs = { list: null, unread: 0, loading: false };
   var P_ = function () { return API_BASE; };
@@ -36,13 +36,27 @@
     S.live.loaded = true; S.live.loading = false; S.live.err = '';
   }
   function loadCatalog(force) {
-    if (S.live.loading) return; if (S.live.loaded && !force) return;
-    if (!P_()) { S.live.loading = false; S.live.err = 'network'; return; }
-    S.live.loading = true;
-    fetch(P_() + '/api/catalog', { cache: 'no-store', headers: { 'content-type': 'application/json' } })
+    if (!S.live.loaded && !force) {
+      try {
+        const c = JSON.parse(localStorage.getItem('h_catalog_cache') || 'null');
+        if (c && Array.isArray(c.stores) && c.stores.length) {
+          applyCatalog(c.stores, c.config || null);
+          try { render(); } catch (e) {}
+          loadCatalog(true);
+          return;
+        }
+      } catch (e) {}
+    }
+    if (S.live.loaded && !force) return;
+    if (S.live.loading && !force && (Date.now() - (S.live.loadingStarted || 0)) < 8000) return;
+    if (!P_()) { S.live.loading = false; S.live.err = 'network'; try { render(); } catch (e) {} return; }
+    S.live.loading = true; S.live.loadingStarted = Date.now(); S.live.err = '';
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var to = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 12000) : null;
+    fetch(P_() + '/api/catalog', { cache: 'no-store', headers: { 'content-type': 'application/json' }, signal: ctrl ? ctrl.signal : undefined })
       .then(function (r) { if (!r.ok) throw new Error('http_' + r.status); return r.json(); })
-      .then(function (j) { applyCatalog(j.stores || [], j.config || null); if (['home', 'explore', 'cart', 'cats'].indexOf(S.s.n) >= 0) render(); })
-      .catch(function () { S.live.loading = false; S.live.err = 'network'; if (['home', 'explore', 'cart'].indexOf(S.s.n) >= 0) render(); });
+      .then(function (j) { if (to) clearTimeout(to); applyCatalog(j.stores || [], j.config || null); try { localStorage.setItem('h_catalog_cache', JSON.stringify({ stores: j.stores || [], config: j.config || null, ts: Date.now() })); } catch (e) {} try { render(); } catch (e) {} })
+      .catch(function (e) { if (to) clearTimeout(to); S.live.loading = false; S.live.err = 'network'; console.error('catalog load failed', e && e.message); try { render(); } catch (e2) {} });
   }
   function cfgFee(m) {
     var c = (S.live.cfg && S.live.cfg.cities || {})[S.city] || {};
