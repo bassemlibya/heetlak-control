@@ -781,7 +781,7 @@ export async function handleCommerceApi(request, env, url, path, method) {
     if (!roles.includes('DRIVER')) return corsJson(request, { error: 'forbidden' }, 403);
     const safeOrder = (o) => { const c = Object.assign({}, o); delete c.delivery_otp; delete c.delivery_otp_attempts; delete c.delivery_otp_locked_until; return c; };
     if (method === 'GET' && path === '/api/driver/orders') {
-      const rows = await env.DB.prepare("SELECT * FROM customer_orders WHERE driver_user_id = ? ORDER BY created_at DESC LIMIT 100").bind(session.userId).all();
+      const rows = await env.DB.prepare("SELECT o.*, b.lat AS store_lat, b.lng AS store_lng FROM customer_orders o LEFT JOIN businesses b ON b.id = o.store_id WHERE o.driver_user_id = ? ORDER BY o.created_at DESC LIMIT 100").bind(session.userId).all();
       return corsJson(request, { orders: (rows.results || []).map(safeOrder) });
     }
     const dm = path.match(/^\/api\/driver\/orders\/([^/]+)\/deliver$/);
