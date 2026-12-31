@@ -5,6 +5,7 @@ import * as CO from './commerce.js';
 import * as BU from './business.js';
 import * as LO from './liveops.js';
 import * as SM from './smart.js';
+import * as SF from './smartflow.js';
 import * as ME from './merchant.js';
 import * as APPCHECK from './appcheck.js';
 
@@ -202,6 +203,7 @@ async function ensureSchema(env) {
   try { await LO.ensureLiveSchema(env); } catch (e) { console.error('live schema err', e && e.message); }
   try { await BU.ensureBusinessSchema(env); } catch (e) { console.error('business schema err', e && e.message); }
   try { await SM.ensureSmartSchema(env); } catch (e) { console.error('smart schema err', e && e.message); }
+  try { await SF.ensureSmartFlowSchema(env); } catch (e) { console.error('smartflow schema err', e && e.message); }
   schemaReady = true;
 }
 async function countAdmins(env) {
@@ -455,7 +457,16 @@ async function handleApi(request, env) {
     return json({ error: 'server_error' }, 500);
   }
 
-  // Smart Shopper customer/driver API (exclusive driver pool, privacy).
+  // Smart Shopper unified workflow (customer, merchant, rider, admin, custody, dispatch).
+  try {
+    const sfRes = await SF.handleSmartFlowApi(request, env, url, path, method);
+    if (sfRes) return sfRes;
+  } catch (e) {
+    console.error('smartflow api err', e && e.message);
+    return json({ error: 'server_error' }, 500);
+  }
+
+  // Smart Shopper legacy pool API (unused routes; kept for compatibility).
   try {
     const smartRes = await SM.handleSmartApi(request, env, url, path, method);
     if (smartRes) return smartRes;

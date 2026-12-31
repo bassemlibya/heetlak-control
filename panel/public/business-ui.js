@@ -16,6 +16,18 @@
     ret: ['متجر', 'Store'], hb: ['عمل منزلي', 'Home business'],
   };
   var SM_ST = {
+    NEW: ['warn', 'جديدة', 'New'], MERCHANT_REVIEW: ['warn', 'قيد المراجعة', 'Store review'], REJECTED: ['err', 'مرفوضة', 'Rejected'],
+    ACCEPTED: ['ok', 'مقبولة', 'Accepted'], ESTIMATED_QUOTE_PENDING: ['warn', 'سعر تقديري بانتظار العميل', 'Estimate pending'],
+    PREPARING: ['info', 'قيد التجهيز', 'Preparing'], CASHIER_REVIEW: ['info', 'مراجعة الكاشير', 'Cashier review'],
+    FINAL_QUOTE_PENDING: ['warn', 'سعر نهائي بانتظار العميل', 'Final quote pending'], FINAL_QUOTE_APPROVED: ['ok', 'اعتمد العميل', 'Final approved'],
+    PAYMENT_PENDING: ['warn', 'بانتظار الدفع', 'Payment pending'], PAYMENT_CONFIRMED: ['ok', 'تم الدفع', 'Payment confirmed'],
+    READY_FOR_PICKUP: ['ok', 'جاهز للاستلام', 'Ready for pickup'], RIDER_ASSIGNING: ['info', 'إسناد مندوب', 'Assigning courier'],
+    RIDER_OFFERED: ['info', 'عرض على مندوب', 'Offer sent'], RIDER_ASSIGNED: ['ok', 'مندوب معين', 'Courier assigned'],
+    RIDER_REJECTED: ['warn', 'إعادة إسناد', 'Reassigning'], RIDER_ARRIVED_AT_STORE: ['ok', 'المندوب في المتجر', 'Courier at store'],
+    PICKED_UP: ['ok', 'تم الاستلام', 'Picked up'], ON_THE_WAY: ['info', 'في الطريق', 'On the way'],
+    ARRIVED_AT_CUSTOMER: ['ok', 'وصل للعميل', 'Arrived'], DELIVERED: ['ok', 'مُسلّمة', 'Delivered'], COMPLETED: ['ok', 'مكتملة', 'Completed'],
+    CANCELLED: ['err', 'ملغاة', 'Cancelled'], PAYMENT_FAILED: ['err', 'فشل الدفع', 'Payment failed'],
+    REFUND_PENDING: ['warn', 'بانتظار الاسترداد', 'Refund pending'], REFUNDED: ['ok', 'تم الاسترداد', 'Refunded'],
     new: ['warn', 'جديدة', 'New'], assigned: ['info', 'مُسندة', 'Assigned'], quoted: ['info', 'عرض سعر', 'Quoted'],
     approved: ['ok', 'موافق عليها', 'Approved'], purchased: ['ok', 'تم الشراء', 'Purchased'],
     delivering: ['info', 'قيد التوصيل', 'Delivering'], delivered: ['ok', 'مُسلّمة', 'Delivered'],

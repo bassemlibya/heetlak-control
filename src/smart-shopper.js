@@ -13,6 +13,32 @@
   };
   var CAT_IC = { grocery: 'bask', cleaning: 'list', other: 'bag' };
   var ST_LBL = {
+    NEW: ['بانتظار المتجر', 'Waiting for the store', 'w'],
+    MERCHANT_REVIEW: ['قيد مراجعة المتجر', 'Store reviewing', 'w'],
+    REJECTED: ['مرفوض من المتجر', 'Rejected by the store', 'e'],
+    ACCEPTED: ['قبل المتجر الطلب', 'Store accepted', 'ok'],
+    ESTIMATED_QUOTE_PENDING: ['سعر تقديري بانتظار موافقتك', 'Estimated price pending', 'w'],
+    PREPARING: ['قيد التجهيز', 'Preparing', 'w'],
+    CASHIER_REVIEW: ['مراجعة الكاشير', 'Cashier review', 'w'],
+    FINAL_QUOTE_PENDING: ['السعر النهائي بانتظار موافقتك', 'Final price pending', 'w'],
+    FINAL_QUOTE_APPROVED: ['تم اعتماد السعر النهائي', 'Final price approved', 'ok'],
+    PAYMENT_PENDING: ['بانتظار تأكيد الدفع', 'Payment pending confirmation', 'w'],
+    PAYMENT_CONFIRMED: ['تم تأكيد الدفع', 'Payment confirmed', 'ok'],
+    READY_FOR_PICKUP: ['جاهز للاستلام', 'Ready for pickup', 'ok'],
+    RIDER_ASSIGNING: ['جارٍ تعيين مندوب', 'Assigning a courier', 'w'],
+    RIDER_OFFERED: ['عرض المهمة على مندوب', 'Courier offer sent', 'w'],
+    RIDER_ASSIGNED: ['تم تعيين المندوب', 'Courier assigned', 'ok'],
+    RIDER_REJECTED: ['المندوب رفض — جارٍ الإسناد', 'Courier declined — reassigning', 'w'],
+    RIDER_ARRIVED_AT_STORE: ['المندوب وصل المتجر', 'Courier at the store', 'ok'],
+    PICKED_UP: ['المندوب استلم الطلب', 'Order picked up', 'ok'],
+    ON_THE_WAY: ['المندوب في الطريق إليك', 'Courier on the way', 'ok'],
+    ARRIVED_AT_CUSTOMER: ['المندوب وصل إليك', 'Courier arrived', 'ok'],
+    DELIVERED: ['تم التوصيل', 'Delivered', 'ok'],
+    COMPLETED: ['مكتمل', 'Completed', 'ok'],
+    CANCELLED: ['ملغى', 'Cancelled', 'e'],
+    PAYMENT_FAILED: ['فشل الدفع', 'Payment failed', 'e'],
+    REFUND_PENDING: ['بانتظار استرداد المبلغ', 'Refund pending', 'w'],
+    REFUNDED: ['تم استرداد المبلغ', 'Refunded', 'ok'],
     new: ['بانتظار مندوب', 'Waiting for a driver', 'w'],
     assigned: ['قبل المندوب الطلب', 'Driver accepted', 'ok'],
     quoted: ['عرض السعر جاهز', 'Quote ready', 'w'],
@@ -46,7 +72,18 @@
       not_available: ['لم يعد هذا الطلب متاحاً.', 'This request is no longer available.'],
       not_yours: ['انتهت مدة فتح الطلب. حدّث القائمة.', 'Your hold on this request ended. Refresh the list.'],
       not_found: ['الطلب غير موجود.', 'Request not found.'],
-      cancel_not_allowed: ['لا يمكن إلغاء الطلب في حالته الحالية.', 'The request cannot be cancelled in its current state.']
+      cancel_not_allowed: ['لا يمكن إلغاء الطلب في حالته الحالية.', 'The request cannot be cancelled in its current state.'],
+      insufficient_balance: ['رصيد المحفظة غير كافٍ.', 'Wallet balance is not enough.'],
+      payment_method_disabled: ['طريقة الدفع غير مفعّلة.', 'Payment method is disabled.'],
+      final_quote_required: ['اعتمد السعر النهائي أولاً.', 'Approve the final quote first.'],
+      quote_not_pending: ['تغير عرض السعر. حدّث الطلب.', 'The quote changed. Refresh the order.'],
+      insufficient_custody: ['عهدة المندوب غير كافية لهذا الطلب النقدي.', 'Courier cash custody is not enough for this cash order.'],
+      driver_busy: ['لديك مهمة نشطة. أكملها أولاً.', 'You have an active mission. Finish it first.'],
+      offer_expired: ['انتهت مهلة العرض.', 'The offer expired.'],
+      no_offer: ['لا يوجد عرض مهمة لك الآن.', 'No mission offer for you now.'],
+      pay_store_required: ['سجّل الدفع للمتجر أولاً.', 'Record the store payment first.'],
+      not_supported_for_pharmacy: ['الصيدلية لا تستخدم قائمة التجهيز الورقية.', 'Pharmacy does not use a paper picking list.'],
+      chat_not_supported: ['الدردشة متاحة لطلبات الصيدلية فقط.', 'Chat is available for pharmacy orders only.']
     };
     var x = M[c];
     return x ? L(x[0], x[1]) : (L('تعذّر إتمام العملية', 'Could not complete the action') + (c ? ' (' + c + ')' : ''));
@@ -129,12 +166,12 @@
   }
   function ssStage(oo) {
     var s = (oo && oo.status) || '';
-    if (s === 'CANCELLED') return -1;
-    if (['COMPLETED','DELIVERED','READY_FOR_HANDOVER'].indexOf(s) >= 0) return 5;
-    if (['AWAITING_CUSTOMER_APPROVAL','AWAITING_PAYMENT','APPROVED'].indexOf(s) >= 0) return 4;
-    if (s === 'QUOTE_READY' || s === 'QUOTED') return 3;
-    if (['SHOPPING_IN_PROGRESS','BASKET_RETURNED','MERCHANT_REVIEWING','PICKING_LIST_PRINTED','ACCEPTED','assigned','PURCHASED'].indexOf(s) >= 0) return 2;
-    if (s === 'new') return 1;
+    if (['CANCELLED', 'REJECTED', 'REFUND_PENDING', 'REFUNDED'].indexOf(s) >= 0) return -1;
+    if (['COMPLETED','DELIVERED','READY_FOR_PICKUP','READY_FOR_HANDOVER','RIDER_ASSIGNING','RIDER_OFFERED','RIDER_ASSIGNED','RIDER_REJECTED','RIDER_ARRIVED_AT_STORE','PICKED_UP','ON_THE_WAY','ARRIVED_AT_CUSTOMER'].indexOf(s) >= 0) return 5;
+    if (['FINAL_QUOTE_APPROVED','PAYMENT_PENDING','PAYMENT_CONFIRMED','PAYMENT_FAILED','AWAITING_CUSTOMER_APPROVAL','AWAITING_PAYMENT','APPROVED'].indexOf(s) >= 0) return 4;
+    if (['FINAL_QUOTE_PENDING','QUOTE_READY','QUOTED'].indexOf(s) >= 0) return 3;
+    if (['PREPARING','CASHIER_REVIEW','ESTIMATED_QUOTE_PENDING','ACCEPTED','SHOPPING_IN_PROGRESS','BASKET_RETURNED','MERCHANT_REVIEWING','PICKING_LIST_PRINTED','assigned','PURCHASED'].indexOf(s) >= 0) return 2;
+    if (['NEW','MERCHANT_REVIEW','new'].indexOf(s) >= 0) return 1;
     return 0;
   }
   function ssTimelineHtml(oo) {
@@ -349,27 +386,67 @@
         var oo = dd.order || {};
         var its = dd.items || [];
         var qs = dd.quotes || [];
-        var q = qs[0] || null;
         var payTotal = (dd.payments || []).reduce(function (a, p) { return a + (Number(p.amount) || 0); }, 0);
+        var estQ = dd.estimate_quote || qs.filter(function (x) { return x.kind === 'estimated'; })[0] || null;
+        var finQ = dd.final_quote || qs.filter(function (x) { return x.kind === 'final'; })[0] || null;
+        var stx = stLbl(oo.status);
+        var diffHtml = '';
+        if (estQ && finQ) {
+          var dv = (Number(finQ.total) || 0) - (Number(estQ.total) || 0);
+          diffHtml = '<div class="muted" style="font-size:12px">' + L('السعر التقديري','Estimated') + ': ' + esc(estQ.total) + ' · ' + L('الفرق عن التقديري','Difference from estimate') + ': <b style="color:' + (dv > 0 ? '#c0392b' : (dv < 0 ? '#159b72' : 'inherit')) + '">' + (dv > 0 ? '+' : '') + esc(dv) + '</b></div>';
+        }
+        var quoteHtml = '';
+        if (estQ) quoteHtml += '<div class="card" style="padding:8px"><b>' + L('السعر التقديري','Estimated quote') + ': ' + esc(estQ.total) + '</b>' +
+          (estQ.status === 'pending' && oo.status === 'ESTIMATED_QUOTE_PENDING' ? '<div class="row" style="gap:8px;margin-top:6px"><button class="btn p" data-a="ssApproveQuote:' + esc(oo.id) + ':' + esc(estQ.id) + '">' + L('موافقة وبدء التجهيز','Approve & start preparing') + '</button><button class="btn d" data-a="ssRejectQuote:' + esc(oo.id) + ':' + esc(estQ.id) + '">' + L('رفض','Reject') + '</button></div>' : '<div class="muted">' + L('الحالة','Status') + ': ' + esc(estQ.status) + '</div>') + '</div>';
+        if (finQ) {
+          quoteHtml += '<div class="card" style="padding:8px"><b>' + L('عرض السعر النهائي','Final quote') + ' v' + esc(finQ.version || 1) + ' · ' + L('الإجمالي','Total') + ': ' + esc(finQ.total) + '</b>' +
+            '<div class="muted" style="font-size:12px">' + L('المجموع الفرعي','Subtotal') + ': ' + esc(finQ.subtotal) + ' · ' + L('توصيل','Delivery') + ': ' + esc(finQ.delivery_fee) + ' · ' + L('خدمة','Service') + ': ' + esc(finQ.service_fee) + (Number(finQ.discount) ? ' · ' + L('خصم','Discount') + ': ' + esc(finQ.discount) : '') + '</div>' + diffHtml +
+            (finQ.status === 'pending' && oo.status === 'FINAL_QUOTE_PENDING' ? '<div class="row" style="gap:8px;margin-top:6px"><button class="btn p" data-a="ssApproveQuote:' + esc(oo.id) + ':' + esc(finQ.id) + '">' + L('اعتماد السعر النهائي','Approve final quote') + '</button><button class="btn d" data-a="ssRejectQuote:' + esc(oo.id) + ':' + esc(finQ.id) + '">' + L('رفض','Reject') + '</button></div>' : '<div class="muted">' + L('الحالة','Status') + ': ' + esc(finQ.status) + '</div>') + '</div>';
+        }
+        var payHtml = '';
+        if (oo.status === 'FINAL_QUOTE_APPROVED' || oo.status === 'PAYMENT_FAILED') {
+          var totalDue = finQ ? finQ.total : oo.total;
+          payHtml = '<div class="card" style="padding:8px"><b>' + L('اختر طريقة الدفع','Choose payment method') + ' (' + esc(totalDue) + ')</b><div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">' +
+            '<button class="btn sm p" data-a="ssPay:' + esc(oo.id) + '|cash">' + L('نقداً عند التسليم','Cash on delivery') + '</button>' +
+            '<button class="btn sm" data-a="ssPay:' + esc(oo.id) + '|wal">' + L('المحفظة','Wallet') + '</button>' +
+            '<button class="btn sm" data-a="ssPay:' + esc(oo.id) + '|bank">' + L('تحويل مصرفي','Bank transfer') + '</button></div></div>';
+        }
+        if (oo.status === 'PAYMENT_PENDING') payHtml = '<div class="muted" style="font-size:12px">' + L('بانتظار تأكيد الإدارة للدفع المصرفي.','Waiting for admin to confirm the bank payment.') + '</div>';
+        var trackHtml = '';
+        if (['RIDER_ASSIGNED', 'RIDER_ARRIVED_AT_STORE', 'PICKED_UP', 'ON_THE_WAY', 'ARRIVED_AT_CUSTOMER'].indexOf(oo.status) >= 0) {
+          trackHtml = '<div><b style="font-size:13px">' + L('تتبع المندوب مباشرة','Live courier tracking') + '</b>' +
+            (oo.assigned_driver_name ? '<div class="muted" style="font-size:12px">' + ic('bike', 13) + ' ' + esc(oo.assigned_driver_name) + '</div>' : '') +
+            '<div data-hl-track="smart" data-order="' + esc(oo.id) + '" style="height:230px;border-radius:14px;overflow:hidden;background:var(--tint);position:relative"></div>' +
+            '<div data-hl-info="smart" data-order="' + esc(oo.id) + '" style="margin-top:4px"></div></div>';
+        }
+        var chatHtml = '';
+        if (oo.flow === 'pharmacy') {
+          var ms = dd.messages || [];
+          chatHtml = '<div class="card" style="padding:8px;display:flex;flex-direction:column;gap:6px"><b style="font-size:13px">' + L('الدردشة مع الصيدلية','Chat with the pharmacy') + '</b>' +
+            (ms.length ? ms.map(function (m) { return '<div style="font-size:12px;padding:6px 8px;border-radius:10px;border:1px solid var(--line);background:' + (m.sender_type === 'customer' ? 'var(--tint)' : 'var(--surface)') + '"><b>' + esc(m.sender_type === 'customer' ? L('أنت','You') : L('الصيدلية','Pharmacy')) + ':</b> ' + esc(m.body) + '</div>'; }).join('') : '<div class="muted" style="font-size:12px">' + L('لا رسائل بعد.','No messages yet.') + '</div>') +
+            '<div class="in"><input id="ssChatInput" placeholder="' + esc(L('اكتب رسالتك للصيدلية…','Write a message to the pharmacy…')) + '"></div>' +
+            '<button class="btn sm p" data-a="ssMsg:' + esc(oo.id) + '">' + L('إرسال','Send') + '</button></div>';
+        }
+        var pickupHtml = '';
+        if (oo.status === 'READY_FOR_PICKUP' && dd.pickup) {
+          pickupHtml = '<div class="card" style="padding:8px;background:var(--tint);box-shadow:none"><b>' + L('رمز الاستلام','Pickup code') + ': <bdi dir="ltr" style="font-size:18px;letter-spacing:2px">' + esc(dd.pickup.code) + '</bdi></b>' +
+            (oo.handover_mode !== 'delivery' ? '<div style="margin-top:6px"><button class="btn sm p" data-a="ssConfirmPickup:' + esc(oo.id) + '">' + L('تأكيد الاستلام من المتجر','Confirm store pickup') + '</button></div>' : '') + '</div>';
+        }
         detailHtml = '<div class="card" style="display:flex;flex-direction:column;gap:8px">' +
           '<div class="row" style="justify-content:space-between"><b>' + L('تفاصيل الطلب','Order details') + ' #' + esc(oo.id) + '</b><button class="chip" data-a="ssDetailClose">' + L('إغلاق','Close') + '</button></div>' +
-          '<div class="muted">' + L('الحالة','Status') + ': ' + esc(oo.status || '') + '</div>' +
+          '<div><span class="bd ' + stx.cls + '">' + esc(stx.text) + '</span>' + (oo.flow === 'pharmacy' ? ' <span class="muted" style="font-size:11px">' + L('صيدلية','Pharmacy') + '</span>' : '') + '</div>' +
           ssTimelineHtml(oo) +
-          '<div style="font-size:14px;white-space:pre-wrap">' + esc(oo.list_text || '') + '</div>' +
+          (oo.flow === 'pharmacy' ? '<div class="muted" style="font-size:12px">' + L('وصفة/فاتورة مرفقة','Prescription/invoice attached') + '</div>' : '<div style="font-size:14px;white-space:pre-wrap">' + esc(oo.list_text || '') + '</div>') +
+          (oo.list_image_url ? '<img src="' + esc(oo.list_image_url) + '" alt="" style="max-width:100%;max-height:180px;border-radius:10px;object-fit:contain;background:#fff">' : '') +
           (its.length ? '<div><b>' + L('الأصناف','Items') + '</b>' + its.map(function (it) {
             return '<div class="card" style="padding:6px;margin-top:4px"><div>' + esc(it.name) + ' × ' + (it.actual_qty != null ? it.actual_qty : it.qty) + ' ' + esc(it.unit || '') + '</div>' +
+              (it.notes ? '<div class="muted" style="font-size:11px">' + esc(it.notes) + '</div>' : '') +
               (it.actual_price != null ? '<div class="muted">' + L('سعر','Price') + ': ' + esc(it.actual_price) + ' · ' + L('الإجمالي','Total') + ': ' + esc(it.line_total) + '</div>' : '') +
+              (it.status === 'not_found' ? '<div class="muted" style="color:#c0392b">' + L('غير متوفر','Not available') + '</div>' : '') +
               (it.substitute_name ? '<div class="muted">' + L('بديل','Substitute') + ': ' + esc(it.substitute_name) + (it.substitute_price != null ? ' (' + esc(it.substitute_price) + ')' : '') + '</div>' : '') +
-              (it.status ? '<div class="muted">' + L('الحالة','Status') + ': ' + esc(it.status) + '</div>' : '') +
-            '</div>';
+              '</div>';
           }).join('') + '</div>' : '') +
-          (q ? ('<div class="card" style="padding:8px"><b>' + L('عرض السعر','Quote') + ' v' + esc(q.version) + '</b><div class="muted">' + L('المجموع الفرعي','Subtotal') + ': ' + esc(q.subtotal) + ' · ' + L('توصيل','Delivery') + ': ' + esc(q.delivery_fee) + ' · ' + L('خدمة','Service') + ': ' + esc(q.service_fee) + '</div><div><b>' + L('الإجمالي','Total') + ': ' + esc(q.total) + '</b></div>' +
-            (q.expires_at ? '<div class="muted">' + L('صلاحية العرض حتى','Quote expires') + ': ' + new Date(q.expires_at).toLocaleString() + '</div>' : '') +
-            (q.status === 'pending' ? '<div class="row" style="gap:8px;margin-top:6px"><button class="btn p" data-a="ssApproveQuote:' + esc(oo.id) + ':' + esc(q.id) + '">' + L('اعتماد عرض السعر','Approve quote') + '</button><button class="btn d" data-a="ssRejectQuote:' + esc(oo.id) + ':' + esc(q.id) + '">' + L('رفض','Reject') + '</button></div>' : '<div class="muted">' + L('الحالة','Status') + ': ' + esc(q.status) + '</div>') +
-            '</div>') : '') +
-          ((oo.payment_status !== 'paid' && q && q.status === 'approved') ? '<button class="btn p" data-a="ssPay:' + esc(oo.id) + '">' + L('دفع','Pay') + '</button>' : '') +
-          (oo.status === 'READY_FOR_HANDOVER' ? '<button class="btn p" data-a="ssConfirmPickup:' + esc(oo.id) + '">' + L('تأكيد الاستلام','Confirm pickup') + '</button>' : '') +
-          (dd.pickup ? '<div class="muted">' + L('رمز الاستلام','Pickup code') + ': ' + esc(dd.pickup.code) + '</div>' : '') +
+          quoteHtml + payHtml + pickupHtml + trackHtml + chatHtml +
           (payTotal ? '<div class="muted">' + L('المدفوع','Paid') + ': ' + esc(payTotal) + '</div>' : '') +
         '</div>';
       }
@@ -508,6 +585,7 @@
     var a = (S.smart.addrs || []).filter(function (x) { return x.id === v; })[0];
     if (!a) return;
     S.smart.d.addr = [a.area, a.street, a.details].filter(Boolean).join(', ');
+    S.smart.d.addressId = a.id;
     if (a.city && CITIES[a.city]) S.city = a.city;
     S.smart.err = '';
     render();
@@ -538,14 +616,12 @@
   };
   X.ssPay = async function (v) {
     if (S.smart.busy) return;
-    var oid = v;
-    // simple full payment using quote total
-    var dd = S.smart.detail; if (!dd || !dd.quotes || !dd.quotes.length) return;
-    var q = dd.quotes[0];
-    S.smart.busy = true; render();
+    var parts = String(v).split('|'); var oid = parts[0], method = parts[1] || 'cash';
+    S.smart.busy = true; S.smart.err = ''; S.smart.msg = ''; render();
     try {
-      await authFetch('/api/account/smart-orders/' + encodeURIComponent(oid) + '/payment', { method: 'POST', body: JSON.stringify({ allocations: [{ method: 'cash', amount: q.total }] }) });
-      S.smart.msg = L('تم الدفع.','Payment recorded.'); S.smart.msgType = 'ok';
+      await authFetch('/api/account/smart-orders/' + encodeURIComponent(oid) + '/payment', { method: 'POST', body: JSON.stringify({ method: method }) });
+      S.smart.msg = method === 'bank' ? L('تم تسجيل الدفعة. بانتظار تأكيد الإدارة.', 'Payment recorded. Waiting for admin confirmation.') : L('تم الدفع.', 'Payment confirmed.');
+      S.smart.msgType = 'ok';
       await loadSmartDetail(oid, true);
     } catch (e) { S.smart.err = errSmart(e); }
     S.smart.busy = false; render();
@@ -554,9 +630,22 @@
     if (S.smart.busy) return;
     S.smart.busy = true; render();
     try {
-      await authFetch('/api/account/smart-orders/' + encodeURIComponent(v) + '/confirm-pickup', { method: 'POST', body: '{}' });
+      var code = (S.smart.detail && S.smart.detail.pickup && S.smart.detail.pickup.code) || '';
+      await authFetch('/api/account/smart-orders/' + encodeURIComponent(v) + '/confirm-pickup', { method: 'POST', body: JSON.stringify({ code: code }) });
       S.smart.msg = L('تم تأكيد الاستلام.','Pickup confirmed.'); S.smart.msgType = 'ok';
       await loadSmartDetail(v, true);
+    } catch (e) { S.smart.err = errSmart(e); }
+    S.smart.busy = false; render();
+  };
+  X.ssMsg = async function (id) {
+    if (S.smart.busy) return;
+    var el = document.getElementById('ssChatInput'); var body = el ? el.value : '';
+    if (!body.trim()) return;
+    S.smart.busy = true; render();
+    try {
+      await authFetch('/api/account/smart-orders/' + encodeURIComponent(id) + '/message', { method: 'POST', body: JSON.stringify({ body: body.trim() }) });
+      if (el) el.value = '';
+      await loadSmartDetail(id, true);
     } catch (e) { S.smart.err = errSmart(e); }
     S.smart.busy = false; render();
   };
@@ -655,13 +744,13 @@
         method: 'POST',
         body: JSON.stringify({
           list_text: text, category: d.cat, city: S.city,
-          address_text: (d.addr || '').trim(), store_name: (d.store || '').trim(), store_id: d.storeId || '', note: (d.note || '').trim(),
+          address_text: (d.addr || '').trim(), address_id: d.addressId || '', store_name: (d.store || '').trim(), store_id: d.storeId || '', note: (d.note || '').trim(),
           items: payloadItems, handover_mode: d.handover || 'pickup', replacement_policy: rep,
           scheduled_pickup_at: schedAt,
           budget: d.budget ? parseFloat(d.budget) : null
         })
       });
-      S.smart.d = { cat: d.cat, store: '', storeId: '', addr: d.addr, note: '', area: d.area, budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] };
+      S.smart.d = { cat: d.cat, store: '', storeId: '', addr: d.addr, addressId: d.addressId || '', note: '', area: d.area, budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] };
       S.smart.draftLoaded = false;
       try { localStorage.removeItem(draftKeySS()); } catch (e) {}
       S.smart.msg = L('تم إرسال قائمة المشتريات.','Shopping list sent.');
@@ -710,8 +799,8 @@
   /* ===================== DRIVER ===================== */
   function drvFp(data) {
     return JSON.stringify([
-      (data.available || []).map(function (x) { return [x.id, x.updated_at || x.created_at]; }),
-      (data.mine || []).map(function (x) { return [x.id, x.status, x.updated_at, x.claim_expires_at || null]; })
+      (data.offers || []).map(function (x) { return [x.id, x.expires_at]; }),
+      (data.mine || []).map(function (x) { return [x.id, x.status, x.updated_at, x.assigned_driver_id]; })
     ]);
   }
   function loadDriverSmart(force) {
@@ -720,7 +809,7 @@
     if (S.smartDrv.loaded && !force) return Promise.resolve();
     S.smartDrv.loading = true;
     return authFetch('/api/driver/smart-orders', { method: 'GET' }).then(function (r) {
-      var data = { available: (r && r.available) || [], mine: (r && r.mine) || [], claim_ttl: (r && r.claim_ttl_sec) || 90 };
+      var data = { offers: (r && r.offers) || [], mine: (r && r.mine) || [], busy: !!(r && r.busy), custody: (r && r.custody) || { available: 0, held: 0 }, claim_ttl: (r && r.claim_ttl_sec) || 60 };
       var fp = drvFp(data);
       var changed = fp !== S.smartDrv.fp;
       S.smartDrv.data = data; S.smartDrv.fp = fp;
@@ -754,40 +843,96 @@
 
   function driverSmartHtml() {
     var D = S.smartDrv;
-    var h = '<div class="row"><span class="ib s">' + ic('list', 22) + '</span><div class="sp"><h1 style="font-size:22px">' + L('المتسوق الذكي', 'Smart shopper') + '</h1><span class="muted">' + L('طلبات تسوق من العملاء — يظهر الطلب لمندوب واحد فقط', 'Customer shopping requests — shown to one driver at a time') + '</span></div><button class="ib s" data-a="ssDrvRefresh" aria-label="' + L('تحديث', 'Refresh') + '">' + ic('refresh', 20) + '</button></div>';
+    var h = '<div class="row"><span class="ib s">' + ic('bike', 22) + '</span><div class="sp"><h1 style="font-size:22px">' + L('مهمات المتسوق الذكي', 'Smart shopper missions') + '</h1><span class="muted">' + L('العروض (30-60 ث) · مهمة واحدة نشطة', 'Offers (30-60 s) · one active mission') + '</span></div><button class="ib s" data-a="ssDrvRefresh" aria-label="' + L('تحديث', 'Refresh') + '">' + ic('refresh', 20) + '</button></div>';
     h += bannerSafe(D.msg, D.msgType) + bannerSafe(D.err, 'err');
-    if (DB.me === 'u0') return h + '<div class="card emptyc"><b>' + L('سجّل دخولك كمندوب', 'Sign in as a driver') + '</b><span class="muted">' + L('تظهر الطلبات المتاحة للمناديب المعتمدين.', 'Available requests appear to approved drivers.') + '</span><button class="btn p" style="width:auto" data-a="go:login">' + L('تسجيل الدخول', 'Sign in') + '</button></div>';
-    if (D.detail && D.detail.id) {
-      return h + driverDetailHtml(D.detail);
-    }
-    if (!D.loaded && D.loading) return h + '<div class="card emptyc"><span class="spn"></span><span class="muted">' + L('جارٍ تحميل الطلبات…', 'Loading requests…') + '</span></div>';
-    var data = D.data || { available: [], mine: [] };
-    var avail = data.available || [];
-    var mine = (data.mine || []).filter(function (x) { return x.status !== 'new' || !x.claim_expires_at || true; });
-    h += '<h2>' + L('طلبات متاحة', 'Available requests') + '</h2>';
-    if (!avail.length) h += emptyC('list', L('لا طلبات تسوق ذكي متاحة الآن', 'No smart shopping requests available now'), L('سيظهر الطلب هنا فور إرساله من العميل. عند فتحه من مندوب آخر يختفي من قائمتك.', 'A request appears here as soon as a customer sends it. When another driver opens it, it disappears from your list.'));
-    else h += avail.map(function (o) {
-      return '<div class="card" style="display:flex;flex-direction:column;gap:8px">' +
-        '<div class="row"><span class="ib t-ret" style="width:36px;height:36px;border-radius:12px">' + ic(catIc(o.category), 18) + '</span><span class="sp" style="min-width:0"><b style="font-size:14px">' + esc(catLbl(o.category)) + '</b><span class="muted" style="display:block;font-size:12px">' + ic('pin', 12) + ' ' + esc((CITIES[o.city] ? CITIES[o.city][S.lang === 'ar' ? 0 : 1] : (o.city || '')) + (o.area ? ' · ' + o.area : '')) + ' · ' + ago(o.created_at) + '</span></span></div>' +
-        '<div style="font-size:14px;white-space:pre-wrap;word-break:break-word">' + esc(o.list_text) + '</div>' +
-        (o.store_name ? '<div class="muted" style="font-size:12px">' + ic('store', 13) + ' ' + esc(o.store_name) + '</div>' : '') +
-        '<button class="btn p" data-a="ssOpen:' + esc(o.id) + '" ' + (D.busy === o.id ? 'disabled' : '') + '>' + (D.busy === o.id ? '<span class="spn"></span>' : ic('list', 18)) + L('فتح الطلب', 'Open request') + '</button>' +
+    if (DB.me === 'u0') return h + '<div class="card emptyc"><b>' + L('سجّل دخولك كمندوب', 'Sign in as a driver') + '</b><button class="btn p" style="width:auto" data-a="go:login">' + L('تسجيل الدخول', 'Sign in') + '</button></div>';
+    if (!D.loaded && D.loading) return h + '<div class="card emptyc"><span class="spn"></span><span class="muted">' + L('جارٍ التحميل…', 'Loading…') + '</span></div>';
+    var data = D.data || { offers: [], mine: [], busy: false, custody: { available: 0, held: 0 } };
+    var cust = data.custody || { available: 0, held: 0 };
+    h += '<div class="card" style="padding:8px;display:flex;gap:12px;justify-content:space-between;align-items:center"><div><b>' + L('العهدة (نقداً)', 'Cash custody') + '</b><div class="muted" style="font-size:12px">' + L('متاح', 'Available') + ': ' + esc(cust.available) + ' · ' + L('محجوز', 'Held') + ': ' + esc(cust.held) + (data.busy ? ' · ' + L('لديك مهمة نشطة', 'Active mission') : '') + '</div></div></div>';
+    var offers = data.offers || [];
+    if (offers.length) {
+      h += '<h2>' + L('عروض معلقة', 'Pending offers') + '</h2>';
+      h += offers.map(function (o) {
+        var left = o.expires_at ? Math.max(0, Math.round((new Date(o.expires_at).getTime() - Date.now()) / 1000)) : 0;
+        var pay = o.payment_method === 'cash' ? L('نقداً', 'Cash') : (o.payment_method === 'wal' ? L('محفظة', 'Wallet') : L('بنك', 'Bank'));
+        return '<div class="card" style="display:flex;flex-direction:column;gap:6px;border:2px solid var(--pri)">' +
+          '<div class="row"><b class="sp" style="font-size:14px">#' + esc(o.id) + ' · ' + esc(o.store_name || '') + '</b><span class="bd w">' + L('متبقي', 'Left') + ': ' + left + 's</span></div>' +
+          '<div class="muted" style="font-size:12px">' + L('التسليم', 'Handover') + ': ' + esc(o.handover_mode === 'delivery' ? L('توصيل', 'Delivery') : L('استلام', 'Pickup')) + ' · ' + L('الدفع', 'Payment') + ': ' + pay + ' · ' + L('الإجمالي', 'Total') + ': ' + esc(o.total) + '</div>' +
+          '<div class="muted" style="font-size:12px">' + esc(o.address_text || '') + '</div>' +
+          (o.list_text ? '<div style="font-size:13px;white-space:pre-wrap">' + esc((o.list_text || '').slice(0, 200)) + '</div>' : '') +
+          '<div class="row" style="gap:8px"><button class="btn p sp" data-a="ssOfferAccept:' + esc(o.id) + '" ' + (D.busy ? 'disabled' : '') + '>' + L('قبول', 'Accept') + '</button><button class="btn d sp" data-a="ssOfferReject:' + esc(o.id) + '" ' + (D.busy ? 'disabled' : '') + '>' + L('رفض', 'Reject') + '</button></div>' +
         '</div>';
-    }).join('');
-    var assigned = (data.mine || []).filter(function (x) { return x.status !== 'new'; });
-    if (assigned.length) {
-      h += '<h2>' + L('طلباتي الحالية', 'My current requests') + '</h2>' + assigned.map(function (o) {
-        var st = stLbl(o.status);
-        return '<div class="card" style="display:flex;flex-direction:column;gap:6px">' +
-          '<div class="row"><b class="sp" style="font-size:14px">' + esc(catLbl(o.category)) + ' · <bdi dir="ltr">#' + esc(o.id) + '</bdi></b><span class="bd ' + st.cls + '">' + esc(st.text) + '</span></div>' +
-          '<div class="muted" style="font-size:13px;white-space:pre-wrap">' + esc(o.list_text) + '</div>' +
-          '<div class="muted" style="font-size:12px">' + ic('pin', 13) + ' ' + esc(o.address_text || '') + '</div>' +
-          (o.customer_phone ? '<a class="muted" style="font-size:12px" href="tel:' + esc(o.customer_phone) + '" dir="ltr">' + ic('user', 13) + ' ' + esc(o.customer_name || '') + ' · ' + esc(o.customer_phone) + '</a>' : '') +
-          '</div>';
       }).join('');
     }
+    var mine = data.mine || [];
+    var active = mine.filter(function (x) { return ['RIDER_ASSIGNED','RIDER_ARRIVED_AT_STORE','PICKED_UP','ON_THE_WAY','ARRIVED_AT_CUSTOMER'].indexOf(x.status) >= 0; });
+    if (active.length) {
+      h += '<h2>' + L('مهمتي النشطة', 'Active mission') + '</h2>';
+      h += active.map(function (o) {
+        var st = stLbl(o.status);
+        var next = '';
+        if (o.status === 'RIDER_ASSIGNED') next = '<button class="btn sm p" data-a="ssStep:' + esc(o.id) + '|arrive-store">' + L('وصلت المتجر', 'Arrived at store') + '</button>' +
+          '<button class="btn sm" data-a="ssStep:' + esc(o.id) + '|pay-store">' + L('دفع للمتجر', 'Pay store') + '</button>';
+        if (o.status === 'RIDER_ARRIVED_AT_STORE') next = '<button class="btn sm p" data-a="ssStep:' + esc(o.id) + '|pickup">' + L('استلام الطلب', 'Pick up order') + '</button>';
+        if (o.status === 'PICKED_UP' || o.status === 'ON_THE_WAY') {
+          if (o.handover_mode === 'delivery') next = '<button class="btn sm" data-a="ssStep:' + esc(o.id) + '|arrive-customer">' + L('وصلت للعميل', 'Arrived at customer') + '</button>' +
+            '<button class="btn sm p" data-a="ssStep:' + esc(o.id) + '|deliver">' + L('تم التسليم', 'Delivered') + '</button>';
+          else next = '<button class="btn sm p" data-a="ssStep:' + esc(o.id) + '|deliver">' + L('تأكيد التسليم', 'Confirm delivery') + '</button>';
+        }
+        if (o.status === 'ARRIVED_AT_CUSTOMER') next = '<button class="btn sm p" data-a="ssStep:' + esc(o.id) + '|deliver">' + L('تأكيد التسليم', 'Confirm delivery') + '</button>';
+        return '<div class="card" style="display:flex;flex-direction:column;gap:6px;border:2px solid var(--pri)">' +
+          '<div class="row"><b class="sp" style="font-size:14px">#' + esc(o.id) + '</b><span class="bd ' + st.cls + '">' + esc(st.text) + '</span></div>' +
+          '<div class="muted" style="font-size:12px">' + esc(o.store_name || '') + ' · ' + esc(o.address_text || '') + '</div>' +
+          (o.customer_phone ? '<a class="muted" style="font-size:12px" href="tel:' + esc(o.customer_phone) + '" dir="ltr">' + esc(o.customer_name || '') + ' · ' + esc(o.customer_phone) + '</a>' : '') +
+          '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px">' + next + '</div>' +
+        '</div>';
+      }).join('');
+    }
+    var done = mine.filter(function (x) { return ['DELIVERED','COMPLETED'].indexOf(x.status) >= 0; });
+    if (done.length) {
+      h += '<h2>' + L('مكتملة', 'Completed') + '</h2>' + done.slice(0, 5).map(function (o) {
+        return '<div class="card" style="opacity:.7"><b>#' + esc(o.id) + '</b> <span class="muted">' + esc(stLbl(o.status).text) + '</span></div>';
+      }).join('');
+    }
+    if (!offers.length && !mine.length) h += emptyC('bike', L('لا توجد مهام الآن', 'No missions now'), L('ستظهر العروض هنا تلقائياً.', 'Offers will appear here automatically.'));
     return h;
   }
+
+  X.ssOfferAccept = async function (id) {
+    if (S.smartDrv.busy) return;
+    S.smartDrv.busy = id; render();
+    try {
+      await authFetch('/api/driver/smart-orders/' + encodeURIComponent(id) + '/offer/accept', { method: 'POST', body: '{}' });
+      S.smartDrv.msg = L('تم قبول المهمة.', 'Mission accepted.'); S.smartDrv.msgType = 'ok';
+      S.smartDrv.loaded = false; await loadDriverSmart(true);
+    } catch (e) { S.smartDrv.err = errSmart(e); }
+    S.smartDrv.busy = null; render();
+  };
+  X.ssOfferReject = async function (id) {
+    if (S.smartDrv.busy) return;
+    S.smartDrv.busy = id; render();
+    try {
+      await authFetch('/api/driver/smart-orders/' + encodeURIComponent(id) + '/offer/reject', { method: 'POST', body: JSON.stringify({ reason: 'rejected' }) });
+      S.smartDrv.msg = L('تم رفض العرض.', 'Offer rejected.'); S.smartDrv.msgType = 'ok';
+      S.smartDrv.loaded = false; await loadDriverSmart(true);
+    } catch (e) { S.smartDrv.err = errSmart(e); }
+    S.smartDrv.busy = null; render();
+  };
+  X.ssStep = async function (v) {
+    var parts = String(v).split('|'); var id = parts[0], act = parts[1];
+    if (S.smartDrv.busy) return;
+    var body = {};
+    if (act === 'pay-store') { var p = prompt(L('رقم إثبات الدفع للمتجر', 'Store payment proof number')); if (p === null) return; body.proof_note = p || ''; }
+    if (act === 'pickup' || act === 'deliver' || act === 'arrive-customer' || act === 'arrive-store') { var p2 = prompt(L('ملاحظة (اختياري)', 'Note (optional)')); if (p2 === null) p2 = ''; body.proof_note = p2; }
+    S.smartDrv.busy = id; render();
+    try {
+      await authFetch('/api/driver/smart-orders/' + encodeURIComponent(id) + '/act', { method: 'POST', body: JSON.stringify({ action: act, ...body }) });
+      S.smartDrv.msg = L('تم.', 'Done.'); S.smartDrv.msgType = 'ok';
+      S.smartDrv.loaded = false; await loadDriverSmart(true);
+    } catch (e) { S.smartDrv.err = errSmart(e); }
+    S.smartDrv.busy = null; render();
+  };
 
   var rjOld = V.rj;
   V.rj = function () {
@@ -972,25 +1117,11 @@
     };
   }
 
-  /* Poll available smart orders for drivers; heartbeat the open request. */
+  /* Poll smart missions for drivers. */
   setInterval(function () {
-    if (document.hidden || !P_() || S.role !== 'k' || DB.me === 'u0') return;
+    if (document.hidden || !P_() || S.role !== 'k' || DB.me === 'u0' || S.s.n !== 'rj') return;
     var ae = document.activeElement; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
-    if (S.s.n !== 'rj') return;
-    var d = S.smartDrv.detail;
-    if (d && d.id && d.status === 'new') {
-      if (Date.now() - (S.smartDrv.hbAt || 0) >= 20000) {
-        S.smartDrv.hbAt = Date.now();
-        authFetch('/api/driver/smart-orders/' + encodeURIComponent(d.id) + '/open', { method: 'POST', body: '{}' }).then(function (r) {
-          if (r && r.order && S.smartDrv.detail && S.smartDrv.detail.id === d.id) S.smartDrv.detail = r.order;
-        }).catch(function () {
-          S.smartDrv.detail = null; S.smartDrv.err = L('انتهت مدة فتح الطلب. حدّث القائمة.', 'Your hold on this request ended. Refresh the list.'); S.smartDrv.msgType = 'err';
-          S.smartDrv.loaded = false; loadDriverSmart(true); render();
-        });
-      }
-      return;
-    }
-    loadDriverSmart(false);
+    loadDriverSmart(true);
   }, 8000);
 
   /* Poll customer smart orders list while on the smart shopper screen. */

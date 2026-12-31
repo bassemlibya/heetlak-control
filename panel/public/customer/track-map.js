@@ -153,7 +153,8 @@
     var now = Date.now();
     if (st.fetching || (st.lastFetch && now - st.lastFetch < 4500)) return;
     st.fetching = true; st.lastFetch = now;
-    fetch(API + '/api/account/orders/' + encodeURIComponent(st.order) + '/tracking', { method: 'GET', credentials: 'include', cache: 'no-store' })
+    var trackUrl = API + (st.kind === 'smart' ? '/api/account/smart-orders/' : '/api/account/orders/') + encodeURIComponent(st.order) + '/tracking';
+    fetch(trackUrl, { method: 'GET', credentials: 'include', cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j) {
         st.fetching = false;
@@ -211,8 +212,8 @@
     var drvPos = d && d.lat != null && d.lng != null && isFinite(+d.lat) && isFinite(+d.lng) ? { lat: +d.lat, lng: +d.lng } : null;
     var destPos = dest && dest.lat != null && dest.lng != null && isFinite(+dest.lat) && isFinite(+dest.lng) ? { lat: +dest.lat, lng: +dest.lng } : null;
 
-    if (data.status && ['delivered', 'cancelled'].indexOf(data.status) >= 0) {
-      setInfo(st, msgBox(data.status === 'delivered' ? tr('تم تسليم الطلب.', 'The order was delivered.') : tr('تم إلغاء الطلب.', 'The order was cancelled.')));
+    if (data.status && ['delivered', 'cancelled', 'COMPLETED', 'DELIVERED', 'CANCELLED', 'REJECTED', 'REFUNDED'].indexOf(data.status) >= 0) {
+      setInfo(st, msgBox(['delivered', 'DELIVERED', 'COMPLETED'].indexOf(data.status) >= 0 ? tr('تم تسليم الطلب.', 'The order was delivered.') : tr('تم إلغاء الطلب.', 'The order was cancelled.')));
       setData(st, 'hl-route', { type: 'FeatureCollection', features: [] });
       setData(st, 'hl-driver', { type: 'FeatureCollection', features: [] });
       setData(st, 'hl-dest', { type: 'FeatureCollection', features: [] });
