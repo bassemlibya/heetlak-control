@@ -102,7 +102,7 @@
     return '<div class="acmsg ' + (ok ? 'ok' : 'err') + '" style="margin-bottom:4px">' + ic(ok ? 'check' : 'alert', 18) + '<span class="sp">' + esc(text) + '</span></div>';
   }
 
-  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, pasteText: '', pastePreview: null, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
+  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, pasteText: '', pastePreview: null, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, mode: 'wizard', step: 1, viewOrderId: null, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', addressId: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
   S.smartDrv = S.smartDrv || { data: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', detail: null, fp: '', busy: null, hbAt: 0 };
 
   /* ===================== CUSTOMER ===================== */
@@ -547,7 +547,10 @@
         '<button class="btn p" data-a="ssSubmit" ' + (S.smart.busy ? 'disabled' : '') + '>' + (S.smart.busy ? '<span class="spn"></span>' : ic('list', 20)) + ' ' + L('إرسال قائمة المشتريات','Send shopping list') + '</button>' +
         '<div class="muted" style="font-size:12px">' + ic('shield', 13) + ' ' + L('لا يظهر الطلب لأكثر من مندوب واحد في نفس الوقت.','The request is shown to one driver at a time.') + '</div>' +
       '</div>';
+    var step = S.smart.step || 1;
+    var stepBar = '<div class="card" style="padding:8px;margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:6px;font-size:11px;margin-bottom:6px"><span style="font-weight:' + (step>=1?'700':'400') + ';color:' + (step>=1?'var(--acc)':'var(--muted)') + '">' + L('1. إعداد التسوق','1. Setup') + '</span><span style="font-weight:' + (step>=2?'700':'400') + ';color:' + (step>=2?'var(--acc)':'var(--muted)') + '">' + L('2. قائمة المشتريات','2. Shopping list') + '</span><span style="font-weight:' + (step>=3?'700':'400') + ';color:' + (step>=3?'var(--acc)':'var(--muted)') + '">' + L('3. المراجعة والموافقة','3. Review & approval') + '</span></div><div style="height:6px;border-radius:999px;background:var(--line);overflow:hidden"><div style="height:100%;width:' + (step===1?33:(step===2?66:100)) + '%;background:var(--acc);transition:width .25s"></div></div></div>';
     return head(L('المتسوق الذكي', 'Smart shopper'), 'home') +
+      stepBar +
       storesHtml +
       detailHtml +
       bannerSafe(S.smart.msg, S.smart.msgType) + bannerSafe(S.smart.err, 'err') +
@@ -740,7 +743,7 @@
       var sched = d.schedule || 'asap';
       var schedAt = sched === '1h' ? Date.now() + 3600000 : (sched === 'later' ? Date.now() + 3 * 3600000 : null);
       var payloadItems = items.map(function (it, idx) { return { name: (it.name || '').trim(), qty: parseFloat(it.qty) || 1, unit: it.unit || '', notes: it.notes || '', image_url: it.image || '', replacement_policy: rep, sort_order: idx }; });
-      await authFetch('/api/account/smart-orders', {
+      var res = await authFetch('/api/account/smart-orders', {
         method: 'POST',
         body: JSON.stringify({
           list_text: text, category: d.cat, city: S.city,
@@ -758,6 +761,8 @@
       S.smart.busy = false;
       try { if (typeof playSound === 'function') playSound('order_accepted'); } catch (e) {}
       await loadMySmart(true);
+      S.smart.step = 3;
+      S.smart.viewOrderId = (res && res.order && res.order.id) || null;
       render();
     } catch (e) {
       S.smart.busy = false; S.smart.err = errSmart(e); render();
