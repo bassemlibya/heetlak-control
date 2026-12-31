@@ -65,7 +65,7 @@
     return '<div class="acmsg ' + (ok ? 'ok' : 'err') + '" style="margin-bottom:4px">' + ic(ok ? 'check' : 'alert', 18) + '<span class="sp">' + esc(text) + '</span></div>';
   }
 
-  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
+  S.smart = S.smart || { my: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', busy: false, cancelAsk: null, addrs: null, addrsLoading: false, addrsLoaded: false, draftLoaded: false, openMenu: null, pasteOpen: false, pasteText: '', pastePreview: null, draftStatus: 'saved', detailId: null, detail: null, detailLoading: false, stores: null, storesLoading: false, storeModal: false, d: { cat: 'grocery', list: '', store: '', storeId: '', addr: '', note: '', area: '', budget: '', handover: 'pickup', replacement: 'ask', schedule: 'asap', items: [] } };
   S.smartDrv = S.smartDrv || { data: null, loaded: false, loading: false, err: '', msg: '', msgType: 'ok', detail: null, fp: '', busy: null, hbAt: 0 };
 
   /* ===================== CUSTOMER ===================== */
@@ -164,9 +164,9 @@
       '<div class="timeline">' + rows + '</div></div>';
   }
 
-  var UNITS_SS = ['piece','pack','box','carton','kg','gram','liter','other'];
+  var UNITS_SS = ['piece','pack','box','carton','bag','bottle','tray','kg','gram','liter','other'];
   function unitLabelSS(u) {
-    var map = { piece:['قطعة','Piece'], pack:['علبة','Pack'], box:['صندوق','Box'], carton:['كرتون','Carton'], kg:['كجم','kg'], gram:['غرام','g'], liter:['لتر','L'], other:['أخرى','Other'] };
+    var map = { piece:['قطعة','Piece'], pack:['علبة','Pack'], box:['صندوق','Box'], carton:['كرتون','Carton'], bag:['كيس','Bag'], bottle:['قارورة','Bottle'], tray:['طبق','Tray'], kg:['كجم','kg'], gram:['غرام','g'], liter:['لتر','L'], other:['أخرى','Other'] };
     var x = map[u] || map.other;
     return L(x[0], x[1]);
   }
@@ -283,7 +283,7 @@
           '<select class="f2" data-item="' + esc(it.id) + '" data-field="unit" style="height:34px;min-width:0;padding:0 2px;font-size:11px" aria-label="unit">' +
             UNITS_SS.map(function (u) { return '<option value="' + u + '"' + (it.unit === u ? ' selected' : '') + '>' + unitLabelSS(u) + '</option>'; }).join('') +
           '</select>' +
-          '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="width:28px;height:28px;padding:0" aria-label="actions"><span style="font-size:16px;line-height:1">⋮</span></button>' +
+          '<button class="ib s" data-a="ssMenu:' + esc(it.id) + '" style="position:relative;width:28px;height:28px;padding:0" aria-label="actions"><span style="font-size:16px;line-height:1">⋮</span>' + (it.notes ? '<span style="position:absolute;top:1px;inset-inline-end:1px;width:7px;height:7px;border-radius:50%;background:var(--acc)"></span>' : '') + '</button>' +
         '</div>' +
         '<input type="file" id="ssi_' + esc(it.id) + '" data-ssi="' + esc(it.id) + '" accept="image/*" style="display:none">' +
         menu +
@@ -312,12 +312,32 @@
     }).join('');
 
     var pasteOpen = !!S.smart.pasteOpen;
-    var pasteArea = pasteOpen ? (
-      '<div class="card" style="display:flex;flex-direction:column;gap:8px">' +
-      '<textarea id="ssPaste" placeholder="' + L('الصق عدة أصناف، كل صنف في سطر','Paste multiple items, one per line') + '" style="min-height:80px"></textarea>' +
-      '<button class="btn s" data-a="ssPasteSplit">' + L('تقسيم إلى أصناف','Split into items') + '</button>' +
-      '</div>'
-    ) : '';
+    var pastePreview = S.smart.pastePreview;
+    var pasteArea = '';
+    if (pasteOpen && pastePreview && pastePreview.items && pastePreview.items.length) {
+      var pvRows = pastePreview.items.map(function (it, idx) {
+        return '<div style="display:grid;grid-template-columns:20px minmax(0,1.5fr) 34px 52px minmax(0,1fr);gap:4px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:12px">' +
+          '<span class="muted" style="font-size:11px">' + (idx + 1) + '</span>' +
+          '<b style="font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(it.name) + '">' + esc(it.name) + '</b>' +
+          '<span dir="ltr" style="text-align:center;font-weight:700">' + esc(it.qty) + '</span>' +
+          '<span class="muted" style="font-size:11px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(unitLabelSS(it.unit)) + '</span>' +
+          '<span class="muted" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px" title="' + esc(it.notes || '') + '">' + esc(it.notes || '—') + '</span>' +
+        '</div>';
+      }).join('');
+      pasteArea = '<div class="card" style="display:flex;flex-direction:column;gap:8px;padding:12px">' +
+        '<div class="row" style="justify-content:space-between;align-items:center"><b style="font-size:14px">' + ic('list', 16) + ' ' + L('معاينة قائمة المشتريات','Shopping list preview') + '</b><span class="bd ok" style="font-size:11px">' + pastePreview.items.length + ' ' + L('صنف','items') + '</span></div>' +
+        '<div style="display:grid;grid-template-columns:20px minmax(0,1.5fr) 34px 52px minmax(0,1fr);gap:4px;align-items:center;padding:0 0 6px;color:var(--muted);font-size:10px"><span>#</span><span>' + L('الصنف','Item') + '</span><span style="text-align:center">' + L('الكمية','Qty') + '</span><span>' + L('الوحدة','Unit') + '</span><span>' + L('ملاحظة','Note') + '</span></div>' +
+        pvRows +
+        (pastePreview.note ? '<div class="muted" style="font-size:11px;line-height:1.6;border-top:1px dashed var(--line);padding-top:6px">' + ic('list', 13) + ' ' + L('ملاحظات عامة:','General note:') + ' ' + esc(pastePreview.note) + '</div>' : '') +
+        '<div class="row" style="gap:8px;margin-top:4px"><button class="btn p sp" style="min-height:42px" data-a="ssPasteApply">' + ic('check', 18) + ' ' + L('إضافة إلى القائمة','Add to list') + '</button><button class="btn g" style="width:auto;min-height:42px" data-a="ssPasteBack">' + L('تعديل','Edit') + '</button></div>' +
+      '</div>';
+    } else if (pasteOpen) {
+      pasteArea = '<div class="card" style="display:flex;flex-direction:column;gap:8px">' +
+        '<textarea id="ssPaste" placeholder="' + L('الصق قائمة مشترياتك هنا… نتعرف على الأصناف والكميات والملاحظات تلقائياً','Paste your shopping list here… items, quantities and notes are detected automatically') + '" style="min-height:110px">' + esc(S.smart.pasteText || '') + '</textarea>' +
+        '<button class="btn s" data-a="ssPasteSplit">' + ic('list', 18) + ' ' + L('تحليل القائمة','Analyze list') + '</button>' +
+        '<div class="muted" style="font-size:11px;line-height:1.6">' + L('مثال: أرز - 2 كيس، خبز - 3 أكياس، جبن - نص كيلو','Example: Rice - 2 bags, Bread - 3 bags, Cheese - half kg') + '</div>' +
+      '</div>';
+    }
 
     // detail view
     var detailHtml = '';
@@ -576,14 +596,43 @@
   X.ssImgRemove = function (v) { var it = (S.smart.d.items || []).filter(function (x) { return x.id === v; })[0]; if (it) it.image = ''; saveDraftSS(); render(); };
   X.ssHandover = function (v) { S.smart.d.handover = v; render(); };
   X.ssTogglePaste = function () { S.smart.pasteOpen = !S.smart.pasteOpen; render(); };
+  function smartPreviewSS(text) {
+    var res = (typeof window.HeetlakSmartParse === 'function') ? window.HeetlakSmartParse(text) : null;
+    if (!res || !res.items || !res.items.length) {
+      S.smart.err = L('لم نتعرف على أي صنف. اكتب كل صنف في سطر مثل: أرز - 2 كيس','No items found. Write one item per line, like: Rice - 2 bags');
+      S.smart.msg = '';
+      S.smart.pasteText = text;
+      render();
+      return;
+    }
+    S.smart.err = '';
+    S.smart.pasteText = text;
+    S.smart.pastePreview = res;
+    render();
+  }
   X.ssPasteSplit = function () {
     var el = document.getElementById('ssPaste');
-    var text = el ? el.value : '';
-    var lines = text.split(/[\n,]+/).map(function (l) { return l.trim(); }).filter(Boolean);
-    lines.forEach(function (l) { var it = newItemSS(); it.name = l; S.smart.d.items.push(it); });
-    S.smart.pasteOpen = false;
+    var text = el ? el.value : (S.smart.pasteText || '');
+    smartPreviewSS(text);
+  };
+  X.ssPasteApply = function () {
+    var pv = S.smart.pastePreview;
+    if (!pv || !pv.items || !pv.items.length) return;
+    pv.items.forEach(function (x) {
+      var it = newItemSS();
+      it.name = x.name; it.qty = x.qty; it.unit = x.unit; it.notes = x.notes || '';
+      S.smart.d.items.push(it);
+    });
+    if (pv.note) {
+      var ex = (S.smart.d.note || '').trim();
+      S.smart.d.note = ex ? (ex + ' · ' + pv.note) : pv.note;
+    }
+    S.smart.msg = L('تمت إضافة ' + pv.items.length + ' صنف إلى القائمة.','Added ' + pv.items.length + ' items to your list.');
+    S.smart.msgType = 'ok';
+    S.smart.pasteOpen = false; S.smart.pastePreview = null; S.smart.pasteText = '';
     saveDraftSS(); render();
   };
+  X.ssPasteBack = function () { S.smart.pastePreview = null; render(); };
   X.ssSubmit = async function () {
     if (S.smart.busy) return;
     var d = S.smart.d;
@@ -597,7 +646,7 @@
     if ((d.addr || '').trim().length < 3) { S.smart.err = errSmart({ code: 'address_required' }); render(); return; }
     S.smart.busy = true; S.smart.err = ''; S.smart.msg = ''; render();
     try {
-      var text = items.map(function (it) { return (it.qty || 1) + ' ' + (it.unit || '') + ' ' + (it.name || '').trim(); }).join('، ');
+      var text = items.map(function (it) { return (it.qty || 1) + ' ' + (it.unit || '') + ' ' + (it.name || '').trim() + (it.notes ? ' (' + it.notes + ')' : ''); }).join('، ');
       var rep = ['ask','similar','remove'].indexOf(d.replacement) >= 0 ? d.replacement : 'ask';
       var sched = d.schedule || 'asap';
       var schedAt = sched === '1h' ? Date.now() + 3600000 : (sched === 'later' ? Date.now() + 3 * 3600000 : null);
@@ -635,9 +684,23 @@
       rec.onresult = function (e) {
         var txt = '';
         for (var i = 0; i < e.results.length; i++) txt += e.results[i][0].transcript + ' ';
-        var lines = txt.split(/[\n,،]+/).map(function (l) { return l.trim(); }).filter(Boolean);
-        lines.forEach(function (l) { var it = newItemSS(); it.name = l; S.smart.d.items.push(it); });
-        if (lines.length) { saveDraftSS(); render(); }
+        var res = (typeof window.HeetlakSmartParse === 'function') ? window.HeetlakSmartParse(txt) : null;
+        if (res && res.items && res.items.length) {
+          res.items.forEach(function (x) {
+            var it = newItemSS();
+            it.name = x.name; it.qty = x.qty; it.unit = x.unit; it.notes = x.notes || '';
+            S.smart.d.items.push(it);
+          });
+          if (res.note) {
+            var ex = (S.smart.d.note || '').trim();
+            S.smart.d.note = ex ? (ex + ' · ' + res.note) : res.note;
+          }
+          saveDraftSS(); render();
+        } else {
+          var lines = txt.split(/[\n,،]+/).map(function (l) { return l.trim(); }).filter(Boolean);
+          lines.forEach(function (l) { var it = newItemSS(); it.name = l; S.smart.d.items.push(it); });
+          if (lines.length) { saveDraftSS(); render(); }
+        }
       };
       rec.onerror = function () { S.smart.err = L('فشل الإدخال الصوتي','Voice input failed'); render(); };
       rec.start();
@@ -820,10 +883,29 @@
         }
       }
       // simple fields
+      if (t.id === 'ssPaste') { S.smart.pasteText = t.value; return; }
       if (t.id === 'ssStore') { S.smart.d.store = t.value; scheduleDraftSS(); }
       if (t.id === 'ssAddr') { S.smart.d.addr = t.value; scheduleDraftSS(); }
       if (t.id === 'ssNote') { S.smart.d.note = t.value; scheduleDraftSS(); }
       if (t.id === 'ssBudget') { S.smart.d.budget = t.value; scheduleDraftSS(); }
+    });
+    appEl.addEventListener('paste', function (e) {
+      var t = e.target;
+      if (!t || t.id !== 'ssPaste') return;
+      setTimeout(function () {
+        var el = document.getElementById('ssPaste');
+        if (!el) return;
+        var text = el.value || '';
+        S.smart.pasteText = text;
+        if (!text.trim()) return;
+        if (typeof window.HeetlakSmartParse !== 'function') return;
+        var res = window.HeetlakSmartParse(text);
+        if (res && res.items && res.items.length) {
+          S.smart.err = '';
+          S.smart.pastePreview = res;
+          render();
+        }
+      }, 30);
     });
     appEl.addEventListener('change', function (e) {
       var t = e.target;
