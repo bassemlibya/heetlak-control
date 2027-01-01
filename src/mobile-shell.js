@@ -99,9 +99,19 @@
   function validScreen(n) {
     if (S.role === 'c') return true;
     if (!n) return false;
-    var views = NAV.surface(S.role, S.bizType).tabs.map(function (t) { return t.view; });
+    var surf = NAV.surface(S.role, S.bizType);
+    var views = surf.tabs.map(function (t) { return t.view; });
     if (views.indexOf(n) >= 0) return true;
-    return ['rm', 'rp', 'rj', 're', 'me', 'admin', 'rhome', 'rprep', 'rchats', 'dhome', 'crop', 'prep', 'sl'].indexOf(n) >= 0 && typeof V[n] === 'function';
+    // A tab key (e.g. rmenu, rproducts) is valid when it maps to a view.
+    for (var i = 0; i < surf.tabs.length; i++) {
+      if (surf.tabs[i].key === n && (surf.tabs[i].view === n || typeof V[surf.tabs[i].view] === 'function')) return true;
+    }
+    // Account sub-screens are valid on every role (rendered by account-center.js).
+    var ACCT = ['me', 'profileEdit', 'addresses', 'addrEdit', 'wallet', 'walletTx', 'payMethods', 'refunds', 'topup', 'reviews', 'support', 'ticket', 'settings', 'sessions', 'setPass', 'delAcct', 'appInfo', 'faq', 'orders', 'aorder'];
+    if (ACCT.indexOf(n) >= 0) return true;
+    // Legacy screens that may be reachable.
+    if (['rm', 'rp', 'rj', 're', 'admin', 'rhome', 'rprep', 'rchats', 'dhome', 'crop', 'prep', 'sl'].indexOf(n) >= 0 && typeof V[n] === 'function') return true;
+    return false;
   }
   function ensureScreen() {
     if (S.role === 'c') return;
@@ -422,28 +432,10 @@
       SHELL.sessions.loaded = false; SHELL.sessions.loading = false; render();
     }).catch(function () {});
   };
+  /* Account screen is rendered by account-center.js for every role (profile,
+   * business card, shortcuts and logout). Keep this hook as a pass-through. */
   var oldMe = V.me;
-  V.me = function () {
-    var h = oldMe ? oldMe() : '';
-    if (S.role === 'c' || guest()) return h;
-    var biz = currentBiz();
-    var card = '';
-    if (MERCHANT_ROLES.indexOf(S.role) >= 0 && biz) {
-      var list = SHELL.bizes || [];
-      card += '<div class="card" style="display:flex;flex-direction:column;gap:6px"><b>' + esc(bizName(biz)) + '</b><div class="muted" style="font-size:13px">' + esc(L('نوع النشاط: ', 'Business type: ') + ({ rest: L('مطعم', 'Restaurant'), phar: L('صيدلية', 'Pharmacy'), groc: L('سوبرماركت', 'Supermarket'), ret: L('متجر', 'Store'), hb: L('عمل منزلي', 'Home business') }[biz.type] || biz.type || '')) + '</div>' +
-        '<span class="bd ' + ((biz.is_open === 1 || biz.is_open === true) ? 'ok' : 'e') + '" style="align-self:flex-start">' + esc((biz.is_open === 1 || biz.is_open === true) ? L('مفتوح', 'Open') : L('مغلق', 'Closed')) + '</span>' +
-        (list.length > 1 ? '<div class="chips" style="flex-wrap:wrap;margin-top:4px">' + list.map(function (b) { return '<button class="chip ' + (b.business_id === biz.business_id ? 'on' : '') + '" data-a="hlBiz:' + esc(b.business_id) + '">' + esc(bizName(b)) + '</button>'; }).join('') + '</div>' : '') + '</div>';
-    }
-    var ss = SHELL.sessions;
-    card += '<div class="card" style="display:flex;flex-direction:column;gap:6px"><b>' + esc(L('الجلسات النشطة', 'Active sessions')) + '</b>';
-    if (ss.loaded && ss.list.length) {
-      ss.list.slice(0, 6).forEach(function (x) {
-        card += '<div class="row" style="gap:8px"><span class="sp muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" dir="ltr">' + esc((x.user_agent || 'device').slice(0, 42)) + '</span><button class="chip" data-a="hlRevokeSession:' + esc(x.id) + '">' + esc(L('إنهاء', 'Revoke')) + '</button></div>';
-      });
-    } else card += '<div class="muted" style="font-size:12px">' + esc(L('تُحمّل الجلسات من الخادم.', 'Sessions load from the server.')) + '</div>';
-    card += '</div>';
-    return card + h;
-  };
+  V.me = function () { return oldMe ? oldMe() : ''; };
 
   /* ---------- remove demo payment simulator from reachable UI ---------- */
   V.pay = function () {

@@ -128,41 +128,66 @@
   window.__acTick = setInterval(() => { if (A().msg && Date.now() >= (A().msgT || 0)) { A().msg = ''; if (['me', 'orders', 'aorder', 'profileEdit', 'addresses', 'addrEdit', 'wallet', 'walletTx', 'payMethods', 'refunds', 'topup', 'reviews', 'support', 'ticket', 'settings', 'sessions', 'setPass', 'delAcct', 'appInfo', 'faq'].includes(S.s.n)) render(); } }, 800);
 
   /* ================= ACCOUNT HOME ================= */
+  function logoutBox() {
+    return `<div style="margin-top:16px">${S.acSure ? `<div class="card" style="border:2px solid var(--err);display:flex;flex-direction:column;gap:8px"><b>${L('هل تريد تسجيل الخروج؟', 'Do you want to log out?')}</b><p class="muted" style="font-size:13px">${L('لن يُحذف حسابك أو طلباتك أو محفظتك أو عناوينك.', 'Your account, orders, wallet and addresses will not be deleted.')}</p><div class="row"><button class="btn d sp" data-a="acLogoutYes">${ic('logout', 18)} ${L('تسجيل الخروج', 'Log out')}</button><button class="btn g sp" data-a="acSure">${L('إلغاء', 'Cancel')}</button></div></div>` : `<button class="btn d" style="width:100%;min-height:48px" data-a="acLogoutAsk">${ic('logout', 18)} ${L('تسجيل الخروج', 'Log out')}</button>`}</div>`;
+  }
+  function businessCard() {
+    const sh = window.HL_SHELL;
+    if (!sh || !['m', 'r', 'p', 'h'].includes(S.role)) return '';
+    const list = sh.bizes || [];
+    let b = null;
+    for (const x of list) if (x.business_id === S.bizId) b = x;
+    if (!b) b = list[0] || null;
+    if (!b) return '';
+    const ty = ({ rest: L('مطعم', 'Restaurant'), phar: L('صيدلية', 'Pharmacy'), groc: L('سوبرماركت', 'Supermarket'), ret: L('متجر', 'Store'), hb: L('عمل منزلي', 'Home business') })[b.type] || b.type || '';
+    const nm = S.lang === 'ar' ? (b.name_ar || b.name_en) : (b.name_en || b.name_ar) || '';
+    const open = b.is_open === 1 || b.is_open === true;
+    return `<div class="card" style="display:flex;flex-direction:column;gap:6px"><div class="row"><b class="sp">${esc(nm)}</b><span class="bd ${open ? 'ok' : 'e'}">${open ? L('مفتوح', 'Open') : L('مغلق', 'Closed')}</span></div><div class="muted" style="font-size:13px">${esc(ty)}</div>${list.length > 1 ? `<div class="chips" style="flex-wrap:wrap;margin-top:4px">${list.map(x => `<button class="chip ${x.business_id === b.business_id ? 'on' : ''}" data-a="hlBiz:${esc(x.business_id)}">${esc(S.lang === 'ar' ? (x.name_ar || x.name_en) : (x.name_en || x.name_ar))}</button>`).join('')}</div>` : ''}</div>`;
+  }
+  function roleMe() {
+    if (P() && !A().loaded && !A().loading) load();
+    const g = guard(); if (g) return g;
+    const pf = A().profile, u = pf.user;
+    const since = u.createdAt ? new Date(u.createdAt).toLocaleDateString(S.lang === 'ar' ? 'ar-LY' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
+    const rt = ({ k: L('مندوب', 'Courier'), m: L('تاجر', 'Merchant'), r: L('صاحب مطعم', 'Restaurant owner'), p: L('صيدلي', 'Pharmacy'), h: L('عمل منزلي', 'Home business'), a: L('إدارة', 'Admin') })[S.role] || '';
+    const admin = S.role === 'a' ? `<p class="sec">${L('الإدارة', 'Admin')}</p>${grp([arow('shield', L('لوحة التحكم', 'Control panel'), L('فتح HEETLAK CONTROL', 'Open HEETLAK CONTROL'), 'openControl')])}` : '';
+    return `<div class="row"><h1 class="sp" style="font-size:26px">${L('حسابي', 'My account')}</h1><button class="ib s" data-a="go:settings" aria-label="${L('الإعدادات', 'Settings')}">${ic('set', 22)}</button></div>${banner()}
+<div class="card" style="display:flex;flex-direction:column;gap:12px">
+ <div class="row">${avatarHtml(pf, 64)}<div class="sp" style="min-width:0"><b style="font-size:18px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.name)}</b><div class="muted row" style="gap:5px;margin-top:3px">${ic('phone', 14)}<bdi dir="ltr">${phoneTxt(u.phone)}</bdi></div><div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap"><span class="bd ${u.phoneVerified ? 'ok' : 'w'}">${ic('shield', 12)} ${u.phoneVerified ? L('حساب موثّق', 'Verified account') : L('الهاتف غير موثّق', 'Phone not verified')}</span>${rt ? `<span class="bd">${esc(rt)}</span>` : ''}<span class="bd">${L('عضو منذ', 'Member since')} ${esc(since)}</span></div></div></div>
+ <button class="btn s" style="min-height:44px" data-a="go:profileEdit">${ic('edit', 18)} ${L('تعديل الملف الشخصي', 'Edit profile')}</button>
+</div>
+${businessCard()}${admin}
+<p class="sec">${L('الحساب', 'Account')}</p>${grp([arow('info', L('معلومات التطبيق', 'App info'), L('الشروط، الخصوصية، الاسترجاع، HAOMA', 'Terms, privacy, refunds, HAOMA'), 'go:appInfo')])}
+${logoutBox()}`;
+  }
   const meOld = V.me;
   V.me = function () {
-    if (S.role !== 'c') return meOld();
+    if (S.role !== 'c') return roleMe();
+    if (P() && !A().loaded && !A().loading) load();
     const g = guard(); if (g) return g;
-    const pf = A().profile, s = A().stats || { total: 0, completed: 0, active: 0, cancelled: 0, reviews: 0 }, u = pf.user;
+    const pf = A().profile, u = pf.user;
+    const s = A().stats || { active: 0 };
     const since = u.createdAt ? new Date(u.createdAt).toLocaleDateString(S.lang === 'ar' ? 'ar-LY' : 'en-GB', { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
-    const row = (i, ti, sub, act, extra) => arow(i, ti, sub, act, extra || '');
     return `<div class="row"><h1 class="sp" style="font-size:26px">${L('حسابي', 'My account')}</h1><button class="ib s" data-a="go:settings" aria-label="${L('الإعدادات', 'Settings')}">${ic('set', 22)}</button></div>${banner()}
 <div class="card" style="display:flex;flex-direction:column;gap:12px">
  <div class="row">${avatarHtml(pf, 64)}<div class="sp" style="min-width:0"><b style="font-size:18px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.name)}</b><div class="muted row" style="gap:5px;margin-top:3px">${ic('phone', 14)}<bdi dir="ltr">${phoneTxt(u.phone)}</bdi></div>${u.email ? `<div class="muted row" style="gap:5px;margin-top:2px">${ic('mail', 14)}<bdi dir="ltr" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(u.email)}</bdi></div>` : ''}<div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap"><span class="bd ${u.phoneVerified ? 'ok' : 'w'}">${ic('shield', 12)} ${u.phoneVerified ? L('حساب موثّق', 'Verified account') : L('الهاتف غير موثّق', 'Phone not verified')}</span><span class="bd">${L('عضو منذ', 'Member since')} ${esc(since)}</span></div></div></div>
  <button class="btn s" style="min-height:44px" data-a="go:profileEdit">${ic('edit', 18)} ${L('تعديل الملف الشخصي', 'Edit profile')}</button>
 </div>
-<div class="acbar"><div class="st"><b>${s.total}</b><span>${L('إجمالي الطلبات', 'Total orders')}</span></div><div class="st"><b>${s.completed}</b><span>${L('المكتملة', 'Completed')}</span></div><div class="st"><b>${s.active}</b><span>${L('قيد التنفيذ', 'In progress')}</span></div><div class="st"><b>${s.cancelled}</b><span>${L('الملغاة', 'Cancelled')}</span></div><div class="st"><b>${s.reviews}</b><span>${L('التقييمات', 'Ratings')}</span></div></div>
 <p class="sec">${L('طلباتي', 'My orders')}</p>${grp([
-      row('list', L('جميع الطلبات', 'All orders'), L('بحث، تصفية، تفاصيل، إعادة طلب، إلغاء', 'Search, filter, details, reorder, cancel'), 'go:orders'),
-      row('bag', L('الطلبات النشطة', 'Active orders'), L('قيد التجهيز أو التوصيل', 'Preparing or on the way'), 'acOrdGo:active', s.active ? `<span class="bd w">${s.active}</span>` : ''),
-      row('check', L('الطلبات المكتملة', 'Completed orders'), L('طلبات تم تسليمها', 'Delivered orders'), 'acOrdGo:completed', s.completed ? `<span class="bd ok">${s.completed}</span>` : ''),
-      row('x', L('الطلبات الملغاة', 'Cancelled orders'), L('طلبات ملغاة', 'Cancelled orders'), 'acOrdGo:cancelled', s.cancelled ? `<span class="bd e">${s.cancelled}</span>` : '')
+      arow('list', L('طلباتي', 'My orders'), L('تصفية، تفاصيل، إعادة طلب، إلغاء', 'Filter, details, reorder, cancel'), 'go:orders', s.active ? `<span class="bd w">${s.active}</span>` : '')
     ])}
-<p class="sec">${L('عناويني', 'My addresses')}</p>${grp([
-      row('pin', L('العناوين المحفوظة', 'Saved addresses'), L('إضافة وتعديل وحذف وتحديد الافتراضي', 'Add, edit, delete and set default'), 'go:addresses'),
-      row('plus', L('إضافة عنوان جديد', 'Add new address'), L('على الخريطة أو بموقعك الحالي', 'On the map or with your current location'), 'acAddrNew')
+<p class="sec">${L('العناوين والمحفظة', 'Addresses & wallet')}</p>${grp([
+      arow('pin', L('عناويني', 'My addresses'), L('إضافة وتعديل وحذف وتحديد الافتراضي', 'Add, edit, delete and set default'), 'go:addresses'),
+      arow('wallet', L('المحفظة', 'Wallet'), L('الرصيد وسجل المعاملات والمستردات', 'Balance, transactions and refunds'), 'go:wallet', A().wallet ? `<b style="font:700 14px Inter" dir="ltr">${m(A().wallet.balance || 0)}</b>` : '')
     ])}
-<p class="sec">${L('المحفظة والمدفوعات', 'Wallet & payments')}</p>${grp([
-      row('wallet', L('المحفظة', 'Wallet'), L('الرصيد وسجل المعاملات والمستردات', 'Balance, transactions and refunds'), 'go:wallet', A().wallet ? `<b style="font:700 14px Inter" dir="ltr">${m(A().wallet.balance || 0)}</b>` : '')
-    ])}
-<p class="sec">${L('التقييمات والدعم', 'Ratings & support')}</p>${grp([
-      row('star', L('التقييمات والمراجعات', 'Ratings & reviews'), L('قيّم المتاجر والمندوبين وتعديل تقييماتك', 'Rate stores and couriers, edit your ratings'), 'go:reviews'),
-      row('chat', L('الدعم والمساعدة', 'Support & help'), L('تذاكر الدعم والمحادثة والأسئلة الشائعة', 'Support tickets, chat and FAQ'), 'go:support')
+<p class="sec">${L('الدعم', 'Support')}</p>${grp([
+      arow('star', L('التقييمات', 'Ratings'), L('قيّم المتاجر والمندوبين', 'Rate stores and couriers'), 'go:reviews'),
+      arow('chat', L('الدعم والمساعدة', 'Support & help'), L('التذاكر والأسئلة الشائعة', 'Tickets and FAQ'), 'go:support')
     ])}
 <p class="sec">${L('الحساب', 'Account')}</p>${grp([
-      row('set', L('الإعدادات', 'Settings'), L('اللغة، الإشعارات، الخصوصية، الأمان', 'Language, notifications, privacy, security'), 'go:settings'),
-      row('info', L('معلومات التطبيق', 'App info'), L('الشروط، الخصوصية، الاسترجاع، HAOMA', 'Terms, privacy, refunds, HAOMA'), 'go:appInfo')
+      arow('info', L('معلومات التطبيق', 'App info'), L('الشروط، الخصوصية، الاسترجاع، HAOMA', 'Terms, privacy, refunds, HAOMA'), 'go:appInfo')
     ])}
-<div style="margin-top:16px">${S.acSure ? `<div class="card" style="border:2px solid var(--err);display:flex;flex-direction:column;gap:8px"><b>${L('هل تريد تسجيل الخروج؟', 'Do you want to log out?')}</b><p class="muted" style="font-size:13px">${L('لن يُحذف حسابك أو طلباتك أو محفظتك أو عناوينك.', 'Your account, orders, wallet and addresses will not be deleted.')}</p><div class="row"><button class="btn d sp" data-a="acLogoutYes">${ic('logout', 18)} ${L('تسجيل الخروج', 'Log out')}</button><button class="btn g sp" data-a="acSure">${L('إلغاء', 'Cancel')}</button></div></div>` : `<button class="btn d" style="width:100%;min-height:48px" data-a="acLogoutAsk">${ic('logout', 18)} ${L('تسجيل الخروج', 'Log out')}</button>`}</div>`;
+${logoutBox()}`;
   };
 
   /* ================= PROFILE ================= */
