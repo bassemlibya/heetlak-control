@@ -908,20 +908,6 @@
     });
   }
 
-  function driverDetailHtml(o) {
-    var st = stLbl(o.status);
-    return '<div class="card" style="display:flex;flex-direction:column;gap:10px;border:2px solid var(--pri)">' +
-      '<div class="row"><button class="back ib s" data-a="ssBack" aria-label="' + L('رجوع', 'Back') + '">' + ic('chev') + '</button><span class="ib t-ret" style="width:36px;height:36px;border-radius:12px">' + ic(catIc(o.category), 18) + '</span><span class="sp" style="min-width:0"><b style="font-size:15px">' + esc(catLbl(o.category)) + ' · <bdi dir="ltr">#' + esc(o.id) + '</bdi></b><span class="muted" style="display:block;font-size:12px">' + ago(o.created_at) + '</span></span><span class="bd ' + st.cls + '">' + esc(st.text) + '</span></div>' +
-      '<div><b style="font-size:13px">' + L('قائمة الطلبات', 'Shopping list') + '</b><div style="font-size:15px;white-space:pre-wrap;word-break:break-word;margin-top:4px">' + esc(o.list_text) + '</div></div>' +
-      (o.store_name ? '<div class="muted" style="font-size:13px">' + ic('store', 14) + ' ' + L('المتجر المفضل', 'Preferred store') + ': <b>' + esc(o.store_name) + '</b></div>' : '') +
-      '<div class="muted" style="font-size:13px">' + ic('pin', 14) + ' ' + esc(o.address_text || '') + (o.city && CITIES[o.city] ? ' · ' + esc(CITIES[o.city][S.lang === 'ar' ? 0 : 1]) : '') + (o.area ? ' · ' + esc(o.area) : '') + '</div>' +
-      '<div class="row" style="gap:8px;flex-wrap:wrap"><span class="muted" style="font-size:13px">' + ic('user', 14) + ' ' + esc(o.customer_name || '—') + '</span>' + (o.customer_phone ? '<a class="chip" href="tel:' + esc(o.customer_phone) + '" dir="ltr">' + ic('user', 14) + ' ' + esc(o.customer_phone) + '</a>' : '') + '</div>' +
-      (o.note ? '<div class="card" style="background:var(--tint);box-shadow:none;font-size:13px">' + L('ملاحظة العميل', 'Customer note') + ': ' + esc(o.note) + '</div>' : '') +
-      '<div class="muted" style="font-size:12px">' + ic('shield', 13) + ' ' + L('هذا الطلب ظاهر لك فقط الآن. عند رفضه سيختفي عنك ويُتاح فوراً لمندوب آخر.', 'This request is visible only to you now. If you reject it, it leaves your list and is available immediately to another driver.') + '</div>' +
-      '<div class="row" style="gap:8px"><button class="btn p sp" data-a="ssAccept:' + esc(o.id) + '" ' + (S.smartDrv.busy ? 'disabled' : '') + '>' + L('قبول الطلب', 'Accept request') + '</button><button class="btn d sp" data-a="ssReject:' + esc(o.id) + '" ' + (S.smartDrv.busy ? 'disabled' : '') + '>' + L('رفض', 'Reject') + '</button></div>' +
-      '</div>';
-  }
-
   function driverSmartHtml() {
     var D = S.smartDrv;
     var h = '<div class="row"><span class="ib s">' + ic('bike', 22) + '</span><div class="sp"><h1 style="font-size:22px">' + L('مهمات المتسوق الذكي', 'Smart shopper missions') + '</h1><span class="muted">' + L('العروض (30-60 ث) · مهمة واحدة نشطة', 'Offers (30-60 s) · one active mission') + '</span></div><button class="ib s" data-a="ssDrvRefresh" aria-label="' + L('تحديث', 'Refresh') + '">' + ic('refresh', 20) + '</button></div>';
@@ -1015,79 +1001,7 @@
     S.smartDrv.busy = null; render();
   };
 
-  var rjOld = V.rj;
-  V.rj = function () {
-    if (S.role !== 'k' || !P_()) return rjOld ? rjOld() : '';
-    var legacy = '';
-    try { legacy = rjOld ? rjOld() : ''; } catch (e) { legacy = ''; }
-    return legacy;
-  };
-
   X.ssDrvRefresh = function () { S.smartDrv.msg = ''; S.smartDrv.err = ''; loadDriverSmart(true); };
-  X.ssResume = function (v) {
-    var it = ((S.smartDrv.data && S.smartDrv.data.mine) || []).filter(function (x) { return x.id === v; })[0];
-    if (it) { S.smartDrv.detail = it; S.smartDrv.hbAt = Date.now(); render(); }
-  };
-  X.ssOpen = async function (v) {
-    if (S.smartDrv.busy) return;
-    S.smartDrv.busy = v; S.smartDrv.msg = ''; S.smartDrv.err = ''; render();
-    try {
-      var r = await authFetch('/api/driver/smart-orders/' + encodeURIComponent(v) + '/open', { method: 'POST', body: '{}' });
-      S.smartDrv.busy = null;
-      S.smartDrv.detail = (r && r.order) || null;
-      S.smartDrv.hbAt = Date.now();
-      S.smartDrv.loaded = false;
-      loadDriverSmart(true);
-      render();
-    } catch (e) {
-      S.smartDrv.busy = null;
-      S.smartDrv.err = errSmart(e);
-      S.smartDrv.msgType = 'err';
-      loadDriverSmart(true);
-      render();
-    }
-  };
-  X.ssBack = function () {
-    var id = S.smartDrv.detail && S.smartDrv.detail.id;
-    S.smartDrv.detail = null; render();
-    if (id) {
-      authFetch('/api/driver/smart-orders/' + encodeURIComponent(id) + '/close', { method: 'POST', body: '{}' }).catch(function () {}).then(function () { S.smartDrv.loaded = false; loadDriverSmart(true); });
-    }
-  };
-  X.ssReject = async function (v) {
-    if (S.smartDrv.busy) return;
-    S.smartDrv.busy = v; S.smartDrv.msg = ''; S.smartDrv.err = ''; render();
-    try {
-      await authFetch('/api/driver/smart-orders/' + encodeURIComponent(v) + '/reject', { method: 'POST', body: '{}' });
-      S.smartDrv.busy = null;
-      S.smartDrv.detail = null;
-      S.smartDrv.msg = L('تم رفض الطلب — اختفى عنك وأُتيح فوراً لمندوب آخر.', 'Request rejected — removed from your list and available now to another driver.');
-      S.smartDrv.msgType = 'ok';
-      S.smartDrv.loaded = false;
-      await loadDriverSmart(true);
-      render();
-    } catch (e) {
-      S.smartDrv.busy = null; S.smartDrv.err = errSmart(e); S.smartDrv.msgType = 'err'; render();
-    }
-  };
-  X.ssAccept = async function (v) {
-    if (S.smartDrv.busy) return;
-    S.smartDrv.busy = v; S.smartDrv.msg = ''; S.smartDrv.err = ''; render();
-    try {
-      await authFetch('/api/driver/smart-orders/' + encodeURIComponent(v) + '/accept', { method: 'POST', body: '{}' });
-      S.smartDrv.busy = null;
-      S.smartDrv.detail = null;
-      S.smartDrv.msg = L('تم قبول الطلب — أصبح ضمن طلباتك الحالية.', 'Request accepted — it is now in your current requests.');
-      S.smartDrv.msgType = 'ok';
-      try { if (typeof playSound === 'function') playSound('order_accepted'); } catch (e) {}
-      S.smartDrv.loaded = false;
-      await loadDriverSmart(true);
-      render();
-    } catch (e) {
-      S.smartDrv.busy = null; S.smartDrv.err = errSmart(e); S.smartDrv.msgType = 'err'; render();
-    }
-  };
-
   /* Keep form drafts when the app re-renders. */
   var appEl = document.getElementById('app');
   if (appEl) {
